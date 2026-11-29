@@ -24,7 +24,7 @@ jobs:
       - name: Secret absent
         if: env.CLE_PRESENTE != 'true'
         run: echo "ANTHROPIC_API_KEY n'est pas défini, revue ignorée."
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         if: env.CLE_PRESENTE == 'true'
         with:
           fetch-depth: 1

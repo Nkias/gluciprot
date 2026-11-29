@@ -23,7 +23,7 @@ jobs:
       - name: Secret absent
         if: env.CLE_PRESENTE != 'true'
         run: echo "OPENAI_API_KEY n'est pas défini, revue ignorée."
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         if: env.CLE_PRESENTE == 'true'
         with:
           ref: refs/pull/${{ github.event.pull_request.number }}/merge
