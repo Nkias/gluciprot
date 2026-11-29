@@ -262,61 +262,91 @@ struct PlateAnalysisView: View {
     }
 
     private var totals: (carbs: Double, protein: Double, kcal: Double) {
-        lines.map(\.item).reduce((0, 0, 0)) { ($0.0 + $1.carbs, $0.1 + $1.protein, $0.2 + ($1.kcal ?? 0)) }
+        var carbs = 0.0, protein = 0.0, kcal = 0.0
+        for line in lines {
+            carbs += line.item.carbs
+            protein += line.item.protein
+            kcal += line.item.kcal ?? 0
+        }
+        return (carbs, protein, kcal)
     }
 
     var body: some View {
         NavigationStack {
-            Form {
-                photoSection
-                statusSection
-                resultSection
-            }
-            .themedList()
-            .navigationTitle("Photo de l'assiette")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Annuler") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Ajouter au repas") {
-                        onAdd(lines.filter { $0.quantity > 0 }.map { ($0.food, $0.quantity, $0.mode) })
-                        dismiss()
-                    }
-                    .disabled(analyzing || lines.allSatisfy { $0.quantity <= 0 })
-                }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("OK") { keyboardFocused = false }
-                }
-            }
-            .sheet(isPresented: $addingFood) {
-                FoodPicker { food, quantity, mode in
-                    lines.append(PlateLine(food: food, quantity: quantity, mode: mode, confidence: nil, estimatedByAI: false))
-                }
-            }
-            .sheet(item: Binding(
-                get: { replacingLine.map { ReplacedLine(id: $0) } },
-                set: { replacingLine = $0?.id }
-            )) { target in
-                FoodPicker { food, quantity, mode in
-                    guard let index = lines.firstIndex(where: { $0.id == target.id }) else { return }
-                    lines[index] = PlateLine(food: food, quantity: quantity, mode: mode, confidence: nil, estimatedByAI: false)
-                }
-            }
-            .fullScreenCover(isPresented: $addingPhoto) {
-                CameraPicker { image in
-                    addingPhoto = false
-                    guard let image else { return }
-                    images.append(image)
-                    // Nouvelle photo : toute l'analyse est refaite avec l'ensemble des photos.
-                    Task { await analyze() }
-                }
-                .ignoresSafeArea()
-            }
-            .task { await analyze() }
+            formContent
+                .sheet(isPresented: $addingFood) { addFoodPicker }
+                .sheet(item: replacedLineBinding) { target in replaceFoodPicker(target) }
+                .fullScreenCover(isPresented: $addingPhoto) { photoCamera }
+                .task { await analyze() }
         }
+    }
+
+    private var formContent: some View {
+        Form {
+            photoSection
+            statusSection
+            resultSection
+        }
+        .themedList()
+        .navigationTitle("Photo de l'assiette")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { toolbarContent }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Annuler") { dismiss() }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Ajouter au repas") { addToMeal() }
+                .disabled(addDisabled)
+        }
+        ToolbarItemGroup(placement: .keyboard) {
+            Spacer()
+            Button("OK") { keyboardFocused = false }
+        }
+    }
+
+    private var addDisabled: Bool {
+        analyzing || lines.allSatisfy { $0.quantity <= 0 }
+    }
+
+    private func addToMeal() {
+        let kept = lines.filter { $0.quantity > 0 }
+        onAdd(kept.map { (food: $0.food, quantity: $0.quantity, mode: $0.mode) })
+        dismiss()
+    }
+
+    private var replacedLineBinding: Binding<ReplacedLine?> {
+        Binding<ReplacedLine?>(
+            get: { replacingLine.map { ReplacedLine(id: $0) } },
+            set: { replacingLine = $0?.id }
+        )
+    }
+
+    private var addFoodPicker: some View {
+        FoodPicker { food, quantity, mode in
+            lines.append(PlateLine(food: food, quantity: quantity, mode: mode, confidence: nil, estimatedByAI: false))
+        }
+    }
+
+    private func replaceFoodPicker(_ target: ReplacedLine) -> some View {
+        FoodPicker { food, quantity, mode in
+            guard let index = lines.firstIndex(where: { $0.id == target.id }) else { return }
+            lines[index] = PlateLine(food: food, quantity: quantity, mode: mode, confidence: nil, estimatedByAI: false)
+        }
+    }
+
+    private var photoCamera: some View {
+        CameraPicker { image in
+            addingPhoto = false
+            guard let image else { return }
+            images.append(image)
+            // Nouvelle photo : toute l'analyse est refaite avec l'ensemble des photos.
+            Task { await analyze() }
+        }
+        .ignoresSafeArea()
     }
 
     // Corps découpé en trois parties : le compilateur ne vient pas à bout d'un seul grand `body`.
