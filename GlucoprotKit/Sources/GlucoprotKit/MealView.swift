@@ -135,288 +135,305 @@ struct MealView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                // Alerte de prévision encore dans le bandeau du haut : pas une seconde fois ici.
-                let banner = Set(monitor.displayed(at: .now).map { "forecast.\($0.kind.rawValue)" })
-                AlertInboxBanner(messages: inboxMessages.filter { $0.group.map { !banner.contains($0) } ?? true })
-                UnmatchedInsulinBanner()
-                AlcoholBanner()
-                PenBasalBanner()
-                if store.settings.tracksGlucose && !store.settings.isConfigured {
-                    Section {
-                        Label(
-                            "Renseigne d'abord ton ratio, ta cible et ta sensibilité dans la Configuration.",
-                            systemImage: "exclamationmark.triangle.fill"
-                        )
-                        .foregroundStyle(.orange)
-                    }
-                }
+            lifecycleSecond(lifecycle(sheetsAndAlerts(mainForm)))
+        }
+    }
 
-                // Onglet Principal (15/11/2026), de haut en bas : glycémie épinglée (bandeau du haut), bolus et
-                // suspension renvoyés vers Loop, insuline active, prévision sur 6 h de l'algorithme qui pilote, repas.
-                if store.settings.tracksGlucose {
-                    loopActionsSection
-                    PilotForecastSection()
-                    Section {
-                        NavigationLink {
-                            ForecastAIView()
-                        } label: {
-                            Label("Prévision IA à 6 h : exporter, demander à une IA, importer la réponse", systemImage: "sparkles")
-                        }
-                    }
-                    glucoseSection
-                }
-
+    // Corps découpé en trois étapes : une seule chaîne de modificateurs était trop longue pour le compilateur de Xcode 26.6.
+    private var mainForm: some View {
+        Form {
+            // Alerte de prévision encore dans le bandeau du haut : pas une seconde fois ici.
+            let banner = Set(monitor.displayed(at: .now).map { "forecast.\($0.kind.rawValue)" })
+            AlertInboxBanner(messages: inboxMessages.filter { $0.group.map { !banner.contains($0) } ?? true })
+            UnmatchedInsulinBanner()
+            AlcoholBanner()
+            PenBasalBanner()
+            if store.settings.tracksGlucose && !store.settings.isConfigured {
                 Section {
-                    // Pastilles des moments : celle du moment choisi reste visible.
-                    ScrollViewReader { proxy in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(MealMoment.allCases) { choice in
-                                    Button(choice.label) {
-                                        moment = choice
-                                        momentIsManual = true
-                                    }
-                                    .buttonStyle(ChipButtonStyle(selected: choice == moment))
-                                    .id(choice)
+                    Label(
+                        "Renseigne d'abord ton ratio, ta cible et ta sensibilité dans la Configuration.",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .foregroundStyle(.orange)
+                }
+            }
+
+            // Onglet Principal (15/11/2026), de haut en bas : glycémie épinglée (bandeau du haut), bolus et
+            // suspension renvoyés vers Loop, insuline active, prévision sur 6 h de l'algorithme qui pilote, repas.
+            if store.settings.tracksGlucose {
+                loopActionsSection
+                PilotForecastSection()
+                Section {
+                    NavigationLink {
+                        ForecastAIView()
+                    } label: {
+                        Label("Prévision IA à 6 h : exporter, demander à une IA, importer la réponse", systemImage: "sparkles")
+                    }
+                }
+                glucoseSection
+            }
+
+            Section {
+                // Pastilles des moments : celle du moment choisi reste visible.
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(MealMoment.allCases) { choice in
+                                Button(choice.label) {
+                                    moment = choice
+                                    momentIsManual = true
                                 }
+                                .buttonStyle(ChipButtonStyle(selected: choice == moment))
+                                .id(choice)
                             }
-                            .padding(.vertical, 6)
                         }
-                        .onAppear { proxy.scrollTo(moment, anchor: .center) }
-                        .onChange(of: moment) { withAnimation { proxy.scrollTo(moment, anchor: .center) } }
+                        .padding(.vertical, 6)
                     }
-                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
-                } header: {
-                    Text("Constitution du repas")
-                } footer: {
-                    if momentIsManual {
-                        Button("Revenir au moment selon l'heure") {
-                            momentIsManual = false
-                            moment = .suggested(for: .now)
-                        }
-                        .font(.footnote)
-                    } else {
-                        Text("Choisi automatiquement selon l'heure.")
-                    }
+                    .onAppear { proxy.scrollTo(moment, anchor: .center) }
+                    .onChange(of: moment) { withAnimation { proxy.scrollTo(moment, anchor: .center) } }
                 }
+                .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+            } header: {
+                Text("Constitution du repas")
+            } footer: {
+                if momentIsManual {
+                    Button("Revenir au moment selon l'heure") {
+                        momentIsManual = false
+                        moment = .suggested(for: .now)
+                    }
+                    .font(.footnote)
+                } else {
+                    Text("Choisi automatiquement selon l'heure.")
+                }
+            }
 
-                // Repas déjà préparés : regroupés ici, dans la partie Repas (plus tout en haut de l'écran).
-                if pendingDraftID == nil {
-                    PreparedMealBanner(moment: moment, insulinOnBoard: insulinOnBoard)
-                }
-                if !store.favorites.isEmpty {
-                    favoritesSection
-                }
-                itemsSection
-                if !items.isEmpty {
-                    nutrientsSection
-                }
-                // Fiche aliment incohérente : alerte rouge avant le calcul du bolus.
-                if !doubtfulItems.isEmpty {
-                    doubtfulSection
-                }
-                // Dès qu'une glycémie est connue : bolus repas, correction seule ou démarche d'hypo.
-                if store.settings.tracksGlucose && (!items.isEmpty || glucose != nil) {
-                    bolusSection
-                }
-                // Toujours visible, même vide, pour qu'on sache où enregistrer.
-                saveSection
+            // Repas déjà préparés : regroupés ici, dans la partie Repas (plus tout en haut de l'écran).
+            if pendingDraftID == nil {
+                PreparedMealBanner(moment: moment, insulinOnBoard: insulinOnBoard)
+            }
+            if !store.favorites.isEmpty {
+                favoritesSection
+            }
+            itemsSection
+            if !items.isEmpty {
+                nutrientsSection
+            }
+            // Fiche aliment incohérente : alerte rouge avant le calcul du bolus.
+            if !doubtfulItems.isEmpty {
+                doubtfulSection
+            }
+            // Dès qu'une glycémie est connue : bolus repas, correction seule ou démarche d'hypo.
+            if store.settings.tracksGlucose && (!items.isEmpty || glucose != nil) {
+                bolusSection
+            }
+            // Toujours visible, même vide, pour qu'on sache où enregistrer.
+            saveSection
 
-                TodaySummary(currentCarbs: totalCarbs, currentProtein: totalProtein, currentKcal: totalKcal, currentMoment: moment)
+            TodaySummary(currentCarbs: totalCarbs, currentProtein: totalProtein, currentKcal: totalKcal, currentMoment: moment)
+        }
+        .themedList()
+        .alertInboxUpdates($inboxMessages)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            // Glycémie épinglée : toujours visible, même en faisant défiler la page.
+            if store.settings.tracksGlucose {
+                StickyGlucoseBar(sensorFaulty: sensorFaultySince != nil, manualGlucose: glucoseFromSensor ? nil : glucose,
+                                 manualAt: manualGlucoseAt)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
-            .themedList()
-            .alertInboxUpdates($inboxMessages)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                // Glycémie épinglée : toujours visible, même en faisant défiler la page.
-                if store.settings.tracksGlucose {
-                    StickyGlucoseBar(sensorFaulty: sensorFaultySince != nil, manualGlucose: glucoseFromSensor ? nil : glucose,
-                                     manualAt: manualGlucoseAt)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+        }
+        .animation(.easeInOut(duration: 0.2), value: glucoseCardVisible)
+        .navigationTitle("Principal")
+        // Titre toujours dans la barre : le grand titre laissait une bande vide au-dessus de la glycémie.
+        .navigationBarTitleDisplayMode(.inline)
+        .menuButton()
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if !items.isEmpty || hasManualGlucose {
+                    Button("Effacer", role: .destructive, action: reset)
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: glucoseCardVisible)
-            .navigationTitle("Principal")
-            // Titre toujours dans la barre : le grand titre laissait une bande vide au-dessus de la glycémie.
-            .navigationBarTitleDisplayMode(.inline)
-            .menuButton()
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if !items.isEmpty || hasManualGlucose {
-                        Button("Effacer", role: .destructive, action: reset)
-                    }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("OK") { keyboardFocused = false }
+            }
+        }
+    }
+
+    private func sheetsAndAlerts<Content: View>(_ content: Content) -> some View {
+        content
+        .sheet(item: $editingMeal) { meal in
+            MealEditor(meal: meal)
+        }
+        .alert("Repas favori", isPresented: $namingTemplate) {
+            TextField("Nom", text: $templateName)
+            Button("Annuler", role: .cancel) {}
+            Button("Enregistrer", action: saveTemplate)
+        } message: {
+            Text("Donne un nom à ce repas pour le retrouver d'une touche.")
+        }
+        .alert("Repas favori enregistré", isPresented: $templateSaved) {
+            Button("OK") {}
+        } message: {
+            Text("Il apparaît dans l'onglet Préparer.")
+        }
+        .alert("Remplacer le repas en cours ?", isPresented: Binding(get: { replacingWith != nil }, set: { if !$0 { replacingWith = nil } })) {
+            Button("Remplacer") {
+                if let pending = replacingWith {
+                    items = []
+                    // La dose tapée et le resucrage du repas remplacé ne valent pas pour celui-ci.
+                    doneBolus = nil
+                    resugar = false
+                    load(pending)
                 }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("OK") { keyboardFocused = false }
+                replacingWith = nil
+            }
+            Button("Annuler", role: .cancel) { replacingWith = nil }
+        } message: {
+            Text("Les aliments déjà saisis sont remplacés par ceux du repas préparé.")
+        }
+        .sheet(isPresented: $showingPicker) {
+            FoodPicker { food, quantity, mode in
+                items.append(DraftItem(food: food, quantity: quantity, mode: mode))
+            }
+        }
+        .fullScreenCover(isPresented: $takingPlatePhoto) {
+            CameraPicker { image in
+                takingPlatePhoto = false
+                guard let image else { return }
+                // Laisse l'appareil photo se refermer avant d'ouvrir l'analyse.
+                Task {
+                    try? await Task.sleep(for: .milliseconds(600))
+                    platePhoto = PlatePhoto(image: image)
                 }
             }
-            .sheet(item: $editingMeal) { meal in
-                MealEditor(meal: meal)
-            }
-            .alert("Repas favori", isPresented: $namingTemplate) {
-                TextField("Nom", text: $templateName)
-                Button("Annuler", role: .cancel) {}
-                Button("Enregistrer", action: saveTemplate)
-            } message: {
-                Text("Donne un nom à ce repas pour le retrouver d'une touche.")
-            }
-            .alert("Repas favori enregistré", isPresented: $templateSaved) {
-                Button("OK") {}
-            } message: {
-                Text("Il apparaît dans l'onglet Préparer.")
-            }
-            .alert("Remplacer le repas en cours ?", isPresented: Binding(get: { replacingWith != nil }, set: { if !$0 { replacingWith = nil } })) {
-                Button("Remplacer") {
-                    if let pending = replacingWith {
-                        items = []
-                        // La dose tapée et le resucrage du repas remplacé ne valent pas pour celui-ci.
-                        doneBolus = nil
-                        resugar = false
-                        load(pending)
-                    }
-                    replacingWith = nil
-                }
-                Button("Annuler", role: .cancel) { replacingWith = nil }
-            } message: {
-                Text("Les aliments déjà saisis sont remplacés par ceux du repas préparé.")
-            }
-            .sheet(isPresented: $showingPicker) {
-                FoodPicker { food, quantity, mode in
-                    items.append(DraftItem(food: food, quantity: quantity, mode: mode))
-                }
-            }
-            .fullScreenCover(isPresented: $takingPlatePhoto) {
-                CameraPicker { image in
-                    takingPlatePhoto = false
-                    guard let image else { return }
-                    // Laisse l'appareil photo se refermer avant d'ouvrir l'analyse.
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(600))
-                        platePhoto = PlatePhoto(image: image)
-                    }
-                }
-                .ignoresSafeArea()
-            }
-            .alert("Capteur défaillant ?", isPresented: $confirmingSensorFault) {
-                Button("Passer en boucle ouverte", role: .destructive) {
-                    loop?.setSensorFaulty(true)
-                    sensorFaultySince = loop?.sensorFaultySince
-                    // Une valeur reprise du capteur ne sert plus : la glycémie se saisit au doigt.
-                    if glucoseFromSensor {
-                        glucose = nil
-                        glucoseFromSensor = false
-                    }
-                }
-                Button("Annuler", role: .cancel) {}
-            } message: {
-                Text("Loop passe en boucle ouverte : plus aucun bolus ni basale automatique, et les valeurs du capteur ne servent plus (ni alarme d'hypo, ni calcul). Tu saisis ta glycémie au doigt ; elle sert 15 min pour calculer une dose. Rien ne revient tout seul : touche « Le capteur remarche » quand c'est réglé, et la boucle d'avant reprend.")
-            }
-            .task {
+            .ignoresSafeArea()
+        }
+        .alert("Capteur défaillant ?", isPresented: $confirmingSensorFault) {
+            Button("Passer en boucle ouverte", role: .destructive) {
+                loop?.setSensorFaulty(true)
                 sensorFaultySince = loop?.sensorFaultySince
-                // Capteur déclaré défaillant : une mesure manuelle de plus de 15 min est effacée, pour qu'aucune dose
-                // ne soit calculée dessus.
-                while !Task.isCancelled {
-                    expireManualGlucoseIfNeeded()
-                    try? await Task.sleep(for: .seconds(20))
-                }
-            }
-            .alert("Basale", isPresented: Binding(get: { basalCutMessage != nil }, set: { if !$0 { basalCutMessage = nil } })) {
-                Button("OK") {}
-            } message: {
-                Text(basalCutMessage ?? "")
-            }
-            .alert("Repère de taille", isPresented: $remindingPhotoReference) {
-                Button("Prendre la photo") { takingPlatePhoto = true }
-                Button("Annuler", role: .cancel) {}
-            } message: {
-                Text("À la maison : ta vaisselle enregistrée suffit. Au restaurant : pose une carte bancaire à côté du plat. Prends la photo du dessus ; tu pourras ajouter une vue de côté et les autres plats ensuite.")
-            }
-            .sheet(item: $platePhoto) { photo in
-                PlateAnalysisView(image: photo.image, model: store.settings.plateModel) { added in
-                    items += added.map { DraftItem(food: $0.food, quantity: $0.quantity, mode: $0.mode) }
-                }
-            }
-            // Plat validé dans l'onglet Conseils : ajouté au repas en cours, avec son moment.
-            .onChange(of: navigation.pendingMeal, initial: true, takePendingMeal)
-            // Tous les aliments du repas préparé retirés à la main : ce n'est plus lui, son brouillon reste.
-            .onChange(of: items.isEmpty) { _, empty in if empty { pendingDraftID = nil } }
-            // Repas préparé enregistré depuis la notification pendant qu'il était chargé ici : l'écran se vide.
-            .onChange(of: store.drafts) {
-                if let pendingDraftID, !sending, !store.isLiveDraft(pendingDraftID) {
-                    reset()
-                    preparedAlreadyRecorded = true
-                }
-            }
-            .alert("Repas déjà enregistré", isPresented: $preparedAlreadyRecorded) {
-                Button("OK") {}
-            } message: {
-                Text("Ce repas préparé a été enregistré depuis la notification « J'ai injecté ». Rien n'a été ajouté une deuxième fois : retrouve-le dans Journée.")
-            }
-            // Le moment suit l'heure : au retour dans l'app et chaque minute.
-            .onAppear {
-                refreshMoment()
-                refreshInsulinOnBoard()
-                fillGlucoseFromSensor()
-            }
-            .onChange(of: freshSensorReading?.date) {
-                fillGlucoseFromSensor()
-            }
-            .onChange(of: scenePhase) { _, phase in
-                if phase == .active {
-                    refreshMoment()
-                    refreshInsulinOnBoard()
-                    sensorFaultySince = loop?.sensorFaultySince
-                    fillGlucoseFromSensor()
-                }
-            }
-            .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in
-                refreshMoment()
-                refreshInsulinOnBoard()
-                // Une mesure du capteur trop ancienne n'est plus proposée.
-                if glucoseFromSensor && freshSensorReading == nil {
+                // Une valeur reprise du capteur ne sert plus : la glycémie se saisit au doigt.
+                if glucoseFromSensor {
                     glucose = nil
                     glucoseFromSensor = false
                 }
-                // Mesure du capteur affichée en haut et champ vide : elle est reprise (sauf pendant la frappe).
-                if glucose == nil, !keyboardFocused { fillGlucoseFromSensor() }
             }
-            // Champ vidé puis clavier fermé : la mesure du capteur revient, le bolus ne reste jamais sans glycémie
-            // alors que le capteur en affiche une.
-            .onChange(of: keyboardFocused) { _, focused in
-                if !focused, glucose == nil { fillGlucoseFromSensor() }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("Loop passe en boucle ouverte : plus aucun bolus ni basale automatique, et les valeurs du capteur ne servent plus (ni alarme d'hypo, ni calcul). Tu saisis ta glycémie au doigt ; elle sert 15 min pour calculer une dose. Rien ne revient tout seul : touche « Le capteur remarche » quand c'est réglé, et la boucle d'avant reprend.")
+        }
+        .task {
+            sensorFaultySince = loop?.sensorFaultySince
+            // Capteur déclaré défaillant : une mesure manuelle de plus de 15 min est effacée, pour qu'aucune dose
+            // ne soit calculée dessus.
+            while !Task.isCancelled {
+                expireManualGlucoseIfNeeded()
+                try? await Task.sleep(for: .seconds(20))
             }
-            .onChange(of: result.isLowGlucose) { _, isLow in
-                if isLow { showingHypoAlert = true }
+        }
+        .alert("Basale", isPresented: Binding(get: { basalCutMessage != nil }, set: { if !$0 { basalCutMessage = nil } })) {
+            Button("OK") {}
+        } message: {
+            Text(basalCutMessage ?? "")
+        }
+        .alert("Repère de taille", isPresented: $remindingPhotoReference) {
+            Button("Prendre la photo") { takingPlatePhoto = true }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("À la maison : ta vaisselle enregistrée suffit. Au restaurant : pose une carte bancaire à côté du plat. Prends la photo du dessus ; tu pourras ajouter une vue de côté et les autres plats ensuite.")
+        }
+        .sheet(item: $platePhoto) { photo in
+            PlateAnalysisView(image: photo.image, model: store.settings.plateModel) { added in
+                items += added.map { DraftItem(food: $0.food, quantity: $0.quantity, mode: $0.mode) }
             }
-            .alert("Hypoglycémie", isPresented: $showingHypoAlert) {
-                Button("J'ai compris") {}
-            } message: {
-                Text("Ta glycémie est sous \(store.settings.formatGlucose(store.settings.glucoseUnit.hypoThreshold)). Resucre-toi tout de suite avec 15 g de sucre rapide, par exemple \(QuickSugar.examples(15)). Pas de bolus. La démarche complète est affichée dans la section Bolus.")
+        }
+    }
+
+    private func lifecycle<Content: View>(_ content: Content) -> some View {
+        content
+        // Plat validé dans l'onglet Conseils : ajouté au repas en cours, avec son moment.
+        .onChange(of: navigation.pendingMeal, initial: true, takePendingMeal)
+        // Tous les aliments du repas préparé retirés à la main : ce n'est plus lui, son brouillon reste.
+        .onChange(of: items.isEmpty) { _, empty in if empty { pendingDraftID = nil } }
+        // Repas préparé enregistré depuis la notification pendant qu'il était chargé ici : l'écran se vide.
+        .onChange(of: store.drafts) {
+            if let pendingDraftID, !sending, !store.isLiveDraft(pendingDraftID) {
+                reset()
+                preparedAlreadyRecorded = true
             }
-            .alert("Loop n'a pas enregistré le repas", isPresented: $loopError) {
-                Button("OK") {}
-            } message: {
-                Text("Les glucides n'ont pas pu être envoyés à Loop. Le repas n'est pas enregistré : réessaie.")
+        }
+        .alert("Repas déjà enregistré", isPresented: $preparedAlreadyRecorded) {
+            Button("OK") {}
+        } message: {
+            Text("Ce repas préparé a été enregistré depuis la notification « J'ai injecté ». Rien n'a été ajouté une deuxième fois : retrouve-le dans Journée.")
+        }
+        // Le moment suit l'heure : au retour dans l'app et chaque minute.
+    }
+
+    private func lifecycleSecond<Content: View>(_ content: Content) -> some View {
+        content
+        .onAppear {
+            refreshMoment()
+            refreshInsulinOnBoard()
+            fillGlucoseFromSensor()
+        }
+        .onChange(of: freshSensorReading?.date) {
+            fillGlucoseFromSensor()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                refreshMoment()
+                refreshInsulinOnBoard()
+                sensorFaultySince = loop?.sensorFaultySince
+                fillGlucoseFromSensor()
             }
-            .alert("Loop n'a pas noté la dose", isPresented: Binding(
-                get: { doseNotLogged != nil },
-                set: { if !$0 { doseNotLogged = nil } }
-            )) {
-                Button("OK") {}
-            } message: {
-                Text("Le repas est enregistré dans Gluciprote, mais Loop n'a pas noté les \((doseNotLogged ?? 0).fr(2)) U. Gluciprote les lui renverra dans quelques minutes : vérifie l'insuline active de Loop avant un autre bolus.")
+        }
+        .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in
+            refreshMoment()
+            refreshInsulinOnBoard()
+            // Une mesure du capteur trop ancienne n'est plus proposée.
+            if glucoseFromSensor && freshSensorReading == nil {
+                glucose = nil
+                glucoseFromSensor = false
             }
-            .alert("Repas enregistré", isPresented: $showingSaved) {
-                if let savedMeal {
-                    Button("Modifier") { editingMeal = savedMeal }
-                }
-                Button("OK") {}
-            } message: {
-                Text(savedGlucoseOnly
-                     ? "Glycémie ajoutée au graphique de l'onglet Suivi."
-                     : "Ajouté à « \(savedMoment.label) » dans l'onglet Journée. Tu pourras le modifier plus tard en le touchant dans cet onglet.")
+            // Mesure du capteur affichée en haut et champ vide : elle est reprise (sauf pendant la frappe).
+            if glucose == nil, !keyboardFocused { fillGlucoseFromSensor() }
+        }
+        // Champ vidé puis clavier fermé : la mesure du capteur revient, le bolus ne reste jamais sans glycémie
+        // alors que le capteur en affiche une.
+        .onChange(of: keyboardFocused) { _, focused in
+            if !focused, glucose == nil { fillGlucoseFromSensor() }
+        }
+        .onChange(of: result.isLowGlucose) { _, isLow in
+            if isLow { showingHypoAlert = true }
+        }
+        .alert("Hypoglycémie", isPresented: $showingHypoAlert) {
+            Button("J'ai compris") {}
+        } message: {
+            Text("Ta glycémie est sous \(store.settings.formatGlucose(store.settings.glucoseUnit.hypoThreshold)). Resucre-toi tout de suite avec 15 g de sucre rapide, par exemple \(QuickSugar.examples(15)). Pas de bolus. La démarche complète est affichée dans la section Bolus.")
+        }
+        .alert("Loop n'a pas enregistré le repas", isPresented: $loopError) {
+            Button("OK") {}
+        } message: {
+            Text("Les glucides n'ont pas pu être envoyés à Loop. Le repas n'est pas enregistré : réessaie.")
+        }
+        .alert("Loop n'a pas noté la dose", isPresented: Binding(
+            get: { doseNotLogged != nil },
+            set: { if !$0 { doseNotLogged = nil } }
+        )) {
+            Button("OK") {}
+        } message: {
+            Text("Le repas est enregistré dans Gluciprote, mais Loop n'a pas noté les \((doseNotLogged ?? 0).fr(2)) U. Gluciprote les lui renverra dans quelques minutes : vérifie l'insuline active de Loop avant un autre bolus.")
+        }
+        .alert("Repas enregistré", isPresented: $showingSaved) {
+            if let savedMeal {
+                Button("Modifier") { editingMeal = savedMeal }
             }
+            Button("OK") {}
+        } message: {
+            Text(savedGlucoseOnly
+                 ? "Glycémie ajoutée au graphique de l'onglet Suivi."
+                 : "Ajouté à « \(savedMoment.label) » dans l'onglet Journée. Tu pourras le modifier plus tard en le touchant dans cet onglet.")
         }
     }
 

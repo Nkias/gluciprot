@@ -129,12 +129,16 @@ enum ForecastExport {
         guard entries.count > limit else { return entries }
         let recent = entries.sorted { $0.createdAt > $1.createdAt }.prefix(limit / 2)
         let ids = Set(recent.map(\.id))
-        let worst = entries.filter { !ids.contains($0.id) }
-            .map { entry in (entry, entry.outcome?.errors.map { abs($0.value) }.max() ?? -1) }
-            .sorted { $0.1 > $1.1 }
-            .prefix(limit - recent.count)
-            .map(\.0)
-        return (Array(recent) + worst).sorted { $0.createdAt < $1.createdAt }
+        // Écart maximal de chaque entrée restante (-1 sans résultat), triées de la pire à la meilleure.
+        var scored: [(entry: ForecastEntry, error: Double)] = []
+        for entry in entries where !ids.contains(entry.id) {
+            let errors: [Double] = entry.outcome?.errors.map { abs($0.value) } ?? []
+            scored.append((entry, errors.max() ?? -1))
+        }
+        scored.sort { $0.error > $1.error }
+        let worst: [ForecastEntry] = scored.prefix(limit - recent.count).map { $0.entry }
+        let merged: [ForecastEntry] = Array(recent) + worst
+        return merged.sorted { $0.createdAt < $1.createdAt }
     }
 
     private struct RoundedHorizon: Encodable {

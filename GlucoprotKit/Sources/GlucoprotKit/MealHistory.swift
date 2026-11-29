@@ -239,13 +239,16 @@ struct MealPeriodSummary: Equatable {
     /// Un point par jour (à midi) : glycémies moyennes, glucides et bolus additionnés. Pour 30 jours et 3 mois.
     static func daily(_ points: [MealPoint], calendar: Calendar = .current) -> [MealPoint] {
         func mean(_ values: [Double]) -> Double? { values.isEmpty ? nil : values.reduce(0, +) / Double(values.count) }
-        return Dictionary(grouping: points) { calendar.startOfDay(for: $0.date) }
-            .map { day, items in
-                MealPoint(date: day.addingTimeInterval(12 * 3600),
-                          before: mean(items.compactMap(\.before)), after: mean(items.compactMap(\.after)),
-                          carbs: items.reduce(0) { $0 + $1.carbs }, bolus: items.reduce(0) { $0 + $1.bolus })
-            }
-            .sorted { $0.date < $1.date }
+        let groups: [Date: [MealPoint]] = Dictionary(grouping: points) { calendar.startOfDay(for: $0.date) }
+        var days: [MealPoint] = []
+        for (day, items) in groups {
+            let carbs: Double = items.reduce(0) { $0 + $1.carbs }
+            let bolus: Double = items.reduce(0) { $0 + $1.bolus }
+            days.append(MealPoint(date: day.addingTimeInterval(12 * 3600),
+                                  before: mean(items.compactMap(\.before)), after: mean(items.compactMap(\.after)),
+                                  carbs: carbs, bolus: bolus))
+        }
+        return days.sorted { $0.date < $1.date }
     }
 
     init(points: [MealPoint], rangeLow: Double, rangeHigh: Double, calendar: Calendar = .current) {
