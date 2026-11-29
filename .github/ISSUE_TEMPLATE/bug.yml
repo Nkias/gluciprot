@@ -1,0 +1,50 @@
+name: Bug
+description: Quelque chose ne marche pas comme prévu
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Ne publie jamais** de clé d'API, de mot de passe, d'identifiant myAir ou LibreLinkUp, ni de capture montrant tes glycémies si tu ne veux pas les rendre publiques. Masque-les.
+        Si le problème touche une dose d'insuline, décris-le avec précision : c'est la priorité du projet.
+  - type: textarea
+    id: probleme
+    attributes:
+      label: Ce qui se passe
+      description: Ce que tu as observé et ce que tu attendais.
+    validations:
+      required: true
+  - type: textarea
+    id: etapes
+    attributes:
+      label: Comment le reproduire
+      description: Les étapes, dans l'ordre.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version de Gluciprote
+      description: Visible dans l'app ou le commit utilisé.
+    validations:
+      required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: Méthode d'installation
+      options:
+        - Mac et Xcode (compte Apple gratuit)
+        - Mac et Xcode (compte Apple payant)
+        - Compilation depuis le navigateur (TestFlight)
+    validations:
+      required: true
+  - type: input
+    id: appareils
+    attributes:
+      label: iPhone, iOS, capteur et pompe
+      placeholder: "iPhone 15, iOS 26.1, FreeStyle Libre 2, Medtrum"
+  - type: textarea
+    id: journal
+    attributes:
+      label: Messages d'erreur ou journal
+      render: text

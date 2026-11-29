@@ -1,137 +1,72 @@
-# Contributing to Loop
+# Contribuer à Gluciprote
 
-Thank you for your interest in contributing to Loop.
+Merci de t'intéresser au projet. Gluciprote est maintenu par deux personnes, à titre personnel. Les
+contributions sont les bienvenues : corrections, nouveaux aliments, traductions, compatibilité de matériel,
+tests et documentation.
 
-Loop is a community effort, and contributions of all kinds are welcome. This document outlines some guidelines, good practices, and expectations for contributing to the project, with the goal of making collaboration and review as smooth as possible.
+> **Ce logiciel peut piloter une pompe à insuline.** Une erreur peut blesser quelqu'un. Les changements qui
+> touchent aux doses ou au pilotage de la pompe sont relus plus longuement et peuvent être refusés, même s'ils
+> sont corrects, tant qu'ils ne sont pas testés de façon convaincante.
 
-Whether you are helping other users, improving documentation, translating the app, testing builds, reviewing code, or contributing new features and fixes, your work matters.
+## Avant de commencer
 
-Loop is built using the LoopWorkspace repository. The primary source for the app is at https://github.com/LoopKit/LoopWorkspace.
+- Pour une question ou une idée : ouvre une [Discussion](https://github.com/Nkias/gluciprot/discussions).
+- Pour un bug, un aliment, une demande de fonction ou un matériel : utilise les
+  [modèles de tickets](https://github.com/Nkias/gluciprot/issues/new/choose).
+- Pour une faille : **n'ouvre pas de ticket**, suis [`SECURITY.md`](SECURITY.md).
+- Pour un gros changement, propose-le d'abord dans un ticket : cela t'évite un travail qui serait refusé.
 
-## Ways to contribute
+## Règles qui ne se négocient pas
 
-There are many ways to support the Loop community:
+1. **Aucun secret ni donnée personnelle** dans le code, les tests, les exemples ou les captures : pas de clé
+   d'API, de mot de passe, d'identifiant d'équipe Apple, d'UDID, d'adresse e-mail, ni de glycémies, doses ou repas
+   réels. Les clés restent dans le Trousseau iOS.
+2. **Aucune dose d'insuline sans validation** de la personne, sauf ce que le verrou `AutomaticBolus.allowed`
+   autorise explicitement. Ne contourne jamais ce verrou.
+3. **Textes et commentaires en français**, avec tous les accents.
+4. Pas de bibliothèque ni de service externe ajoutés sans en avoir parlé.
 
-- **Help others** by answering questions and guiding users in support communities.
-- Improve the **documentation** by updating or expanding LoopDocs.
-- Improve the **app** by contributing code, fixes, features, or tests.
-- Help with **translation and localization** through Loop lokalise.
-- Support **testing and feedback** by validating changes and reporting issues clearly.
+## Compiler et tester
 
-### Pay it forward
+Voir le [README](README.md) pour l'installation. Pour travailler sur le code :
 
-If Loop has helped you manage your diabetes successfully, consider paying it forward by helping others. Answering questions in [Loop Zulipchat](https://loop.zulipchat.com/) or the [Loop and Learn](https://www.facebook.com/groups/LOOPandLEARN) Facebook group can make a real difference for someone getting started.
+```
+git clone --recurse-submodules https://github.com/Nkias/gluciprot.git
+cd gluciprot
+./gluciprote/appliquer-patchs.sh
 
-### Translate
+# Tests de la logique de boucle
+(cd LoopV4Kit && swift test)
 
-Loop is translated into multiple languages to make it easier to understand and use around the world. Translation for the submodules that make up the Loop app is managed through the [Loop lokalise project](https://loopkit.github.io/loopdocs/faqs/app-translation/#code-translation) and does not require programming experience.
+# Compilation de l'app
+(cd GlucoprotKit && xcodebuild -scheme GlucoprotKit -destination 'generic/platform=iOS Simulator' build)
 
-If your preferred language is missing, or you would like to improve an existing translation, please sign up as a translator following the directions in the link above.
+# Tests Python
+(cd gluciprote/v4 && python3 -m pytest -q)
+```
 
-### Develop
+## Modifier Loop, LoopKit ou NightscoutRemoteCGM
 
-Do you work with Swift? UI/UX? Testing? API optimization? Data storage?
+Ces trois projets ne sont pas copiés ici : leurs modifications sont des **patchs** dans `gluciprote/patches/`.
+Après avoir appliqué les patchs, modifie le sous-module, puis régénère les patchs :
 
-Loop is a collaborative project, and contributions of all kinds are welcome. Whether you are writing code, improving the user experience, testing builds, helping with documentation, or contributing in other ways, your help matters.
+```
+./gluciprote/regenerer-patchs.sh
+```
 
-## General principles
+Commite les patchs régénérés avec ta pull request.
 
-- Start small. Smaller, focused contributions are easier to review, test, and merge.
-- For larger changes or new features, open or reference an issue first so there is a clear place for discussion and progress tracking.
-- Reach out early if you are planning to work on something substantial, especially if it may overlap with work already in progress.
-- Keep discussions constructive, respectful, and focused on improving Loop for the community.
-- Remember that Loop is part of a wider open source AID ecosystem. Collaboration and maintainability matter just as much as shipping features.
+## Style des commits
 
-## Development guidelines
+`type: description courte en français`, avec `feat`, `fix`, `chore` ou `docs`. Exemple :
+`fix: la dose d'un repas n'est plus envoyée sans validation`.
 
-### Coding conventions
+## Pull requests
 
-- Use Xcode and follow the existing formatting and style used throughout the codebase.
-- Keep indentation and formatting consistent in every file you change.
-- Format your code before committing.
-- Avoid unrelated formatting-only changes in files you are not otherwise modifying.
-- Choose clear, readable code over clever or overly compact solutions.
-- Follow existing naming, file organization, and architectural patterns unless there is a good reason not to.
+- Une pull request fait une chose. Décris le pourquoi.
+- La CI doit être verte. Des revues automatiques (Claude et Codex) commentent les pull requests des mainteneurs :
+  elles aident, elles ne remplacent pas la relecture humaine.
+- Réponds aux remarques avec patience : les mainteneurs ont un temps limité.
 
-### Strings and localization
-
-- Add new user-facing strings in the appropriate localization mechanism used by the app.
-- Provide English source strings only unless the contribution is specifically about translations.
-- Translation and localization for other languages should go through the [Loop lokalise project](https://loopkit.github.io/loopdocs/faqs/app-translation/#code-translation).
-
-### Documentation
-
-- Update docstrings when your change affects setup, configuration, behavior, workflows, or troubleshooting.
-- Keep documentation changes clear and practical.
-- Documentation contributions are just as valuable as code contributions.
-
-## Branches, commits, and pull requests
-
-### Getting started
-
-The example below is for the Loop repository. Similar contributions can be made to other respositories as needed.
-
-1. Fork the `dev` branch of the [Loop repository](https://github.com/LoopKit/Loop) on GitHub.
-1. Create a separate branch for each feature or fix with an [appropriate name](#branch-names).
-1. Branch from the most recent appropriate development branch (typically `dev`).
-1. Commit your changes to your fork.
-1. When ready, open a pull request against the upstream repository (`LoopKit/Loop`).
-
-### Before opening a pull request
-
-- Rebase or otherwise sync your branch with the latest target branch.
-- Make sure your change is focused and does not include unrelated edits.
-- Test your changes as thoroughly as you reasonably can.
-- Update relevant documentation when needed.
-- Double-check for debug code, commented-out code, accidental version changes, or temporary workarounds left behind.
-
-### Pull request guidance
-
-- Keep pull requests as small and focused as practical.
-- Use a clear title and description.
-- Explain **what** changed and **why**.
-- Link the relevant issue when applicable.
-- Mention any areas that need particular review attention.
-- Be open to feedback and follow-up changes during review.
-- Use AI tools, if at all, as a support for small, well-understood tasks rather than to generate large parts of a contribution
-- Do not submit AI-heavy or "vibe-coded" pull requests; we welcome thoughtful use of tooling, but contributions need to be intentionally designed.
-
-## Naming conventions
-
-### Branch names
-
-Use short, descriptive branch names that make the purpose of the change obvious. For example:
-
-- `fix/watchstate-sync`
-- `feature/onboarding-target-behavior`
-- `refactor/therapy-editor`
-
-### Pull request titles
-
-Use concise, descriptive pull request titles. Good titles usually start with the type of change, for example:
-
-- `Fix watch state sync timing issue`
-- `Add onboarding step for target behavior`
-- `Update build documentation`
-
-## Communication and coordination
-
-For new ideas, larger features, or work that may affect multiple parts of the app, **discuss it with the community first** — reach out to the contributor core on [Loop Zulipchat](https://loop.zulipchat.com/). This helps reduce duplicate work, avoid merge conflicts, and improve the final design.
-
-## Review expectations
-
-Please remember that Loop is maintained by contributors with limited time. Reviews may take time, and some pull requests may require iteration before they are ready to merge.
-
-To help keep reviews efficient:
-
-- Keep the scope narrow.
-- Explain your reasoning clearly.
-- Respond to review comments directly.
-- Avoid force-pushing large unexplained rewrites during active review unless necessary.
-- AI-assisted work is welcome for limited, well-understood tasks, but contributions should remain author-driven and must be code you fully understand, and can explain.
-
-We do not accept pull requests that are largely AI-generated or submitted without careful engineering judgment, testing, and alignment with Loop’s existing patterns.
-
-## Final note
-
-Loop exists because people choose to contribute their time, knowledge, and care to a shared effort. Thank you for helping improve the project and support the broader open source AID community.
+En contribuant, tu acceptes que ton travail soit publié sous la licence MIT du projet (voir [`LICENSE`](LICENSE)).
+Merci de respecter le [code de conduite](CODE_OF_CONDUCT.md).

@@ -1,0 +1,26 @@
+name: Demande de fonction
+description: Proposer une amélioration
+labels: ["amélioration"]
+body:
+  - type: textarea
+    id: besoin
+    attributes:
+      label: Le besoin
+      description: Quel problème veux-tu résoudre et dans quelle situation ?
+    validations:
+      required: true
+  - type: textarea
+    id: idee
+    attributes:
+      label: Ton idée
+  - type: dropdown
+    id: securite
+    attributes:
+      label: Touche-t-elle aux doses d'insuline ou au pilotage de la pompe ?
+      description: Ces changements demandent une relecture plus longue et des tests supplémentaires.
+      options:
+        - Non
+        - Oui
+        - Je ne sais pas
+    validations:
+      required: true

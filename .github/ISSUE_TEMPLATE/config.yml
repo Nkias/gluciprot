@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Poser une question ou partager une idée
+    url: https://github.com/Nkias/gluciprot/discussions
+    about: Les Discussions sont faites pour les questions et les retours d'expérience.
+  - name: Signaler une faille de sécurité
+    url: https://github.com/Nkias/gluciprot/security/advisories/new
+    about: Ne la publie pas dans un ticket. Utilise le signalement privé.

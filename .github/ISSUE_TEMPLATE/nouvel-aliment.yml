@@ -1,0 +1,30 @@
+name: Nouvel aliment
+description: Proposer un aliment ou corriger les valeurs d'un aliment existant
+labels: ["aliment"]
+body:
+  - type: input
+    id: nom
+    attributes:
+      label: Nom de l'aliment
+      description: Avec la marque pour un produit du commerce.
+    validations:
+      required: true
+  - type: textarea
+    id: valeurs
+    attributes:
+      label: Valeurs pour 100 g
+      description: Glucides, dont sucres, protéines, lipides, fibres, sel et calories.
+      placeholder: "Glucides : 12 g, protéines : 3 g, calories : 90 kcal…"
+    validations:
+      required: true
+  - type: input
+    id: code-barres
+    attributes:
+      label: Code-barres (facultatif)
+  - type: input
+    id: source
+    attributes:
+      label: Source des valeurs
+      description: Emballage, table Ciqual, fiche Open Food Facts ou autre. Indique le lien si possible.
+    validations:
+      required: true

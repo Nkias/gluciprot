@@ -1,0 +1,47 @@
+name: Revue Claude
+
+# Revue automatique des pull requests par Claude (action officielle d'Anthropic).
+# Demande le secret ANTHROPIC_API_KEY dans Settings › Secrets and variables › Actions.
+# Sans ce secret, le workflow ne fait rien. Les pull requests venant d'un fork n'ont pas accès aux secrets :
+# elles ne sont pas relues automatiquement, un mainteneur les relit.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  revue:
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    env:
+      CLE_PRESENTE: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - name: Secret absent
+        if: env.CLE_PRESENTE != 'true'
+        run: echo "ANTHROPIC_API_KEY n'est pas défini, revue ignorée."
+      - uses: actions/checkout@v5
+        if: env.CLE_PRESENTE == 'true'
+        with:
+          fetch-depth: 1
+      - uses: anthropics/claude-code-action@v1
+        if: env.CLE_PRESENTE == 'true'
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: |
+            Relis la pull request n° ${{ github.event.pull_request.number }} de ${{ github.repository }}, en français.
+            Ce projet manipule des données de santé et peut piloter une pompe à insuline : sois exigeant.
+            Cherche en priorité :
+            1. tout envoi de dose d'insuline sans validation de l'utilisateur ou qui contournerait le verrou
+               AutomaticBolus.allowed ou les gardes du capteur ;
+            2. une clé d'API, un mot de passe, un identifiant d'équipe Apple, un UDID, une adresse e-mail ou une
+               donnée de santé réelle écrits dans le code, les tests ou les exemples ;
+            3. des bugs, des régressions et des tests manquants.
+            Commente les lignes concernées. Si tout va bien, dis-le en une phrase. Ne modifie aucun fichier.
+          claude_args: |
+            --max-turns 8

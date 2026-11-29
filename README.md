@@ -1,5 +1,7 @@
 # Gluciprote
 
+[![CI](https://github.com/Nkias/gluciprot/actions/workflows/ci.yml/badge.svg)](https://github.com/Nkias/gluciprot/actions/workflows/ci.yml)
+
 Application iOS pour les personnes diabétiques qui veulent compter leurs glucides et leurs protéines sans
 tout peser à la main. Elle se compile soi-même, s'appuie sur [Loop](https://loopkit.github.io/loopdocs/) et
 fonctionne avec un capteur FreeStyle Libre et une pompe Medtrum.

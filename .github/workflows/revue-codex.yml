@@ -1,0 +1,75 @@
+name: Revue Codex
+
+# Revue automatique des pull requests par Codex (action officielle d'OpenAI, openai/codex-action).
+# Demande le secret OPENAI_API_KEY dans Settings › Secrets and variables › Actions.
+# Sans ce secret, le workflow ne fait rien. Codex ne lit que le code : permission-profile :read-only.
+
+on:
+  pull_request:
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  codex:
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    env:
+      CLE_PRESENTE: ${{ secrets.OPENAI_API_KEY != '' }}
+    outputs:
+      message: ${{ steps.codex.outputs.final-message }}
+    steps:
+      - name: Secret absent
+        if: env.CLE_PRESENTE != 'true'
+        run: echo "OPENAI_API_KEY n'est pas défini, revue ignorée."
+      - uses: actions/checkout@v5
+        if: env.CLE_PRESENTE == 'true'
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          persist-credentials: false
+      - name: Récupérer les références de la pull request
+        if: env.CLE_PRESENTE == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.ref }}
+          NUMERO: ${{ github.event.pull_request.number }}
+        run: git fetch --no-tags origin "$BASE" "+refs/pull/$NUMERO/head"
+      - name: Codex
+        id: codex
+        if: env.CLE_PRESENTE == 'true'
+        uses: openai/codex-action@v1
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          permission-profile: ":read-only"
+          prompt: |
+            Pull request n° ${{ github.event.pull_request.number }} de ${{ github.repository }}. Réponds en français.
+            Relis uniquement les changements de cette pull request :
+              git log --oneline ${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}
+            Ce projet manipule des données de santé et peut piloter une pompe à insuline. Cherche d'abord les
+            envois de dose sans validation, les secrets ou données personnelles écrits dans le code, puis les
+            bugs et les tests manquants. Sois concis et précis.
+
+            Titre et description de la pull request :
+            ----
+            ${{ github.event.pull_request.title }}
+            ${{ github.event.pull_request.body }}
+
+  publier:
+    needs: codex
+    if: needs.codex.outputs.message != ''
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          MESSAGE: ${{ needs.codex.outputs.message }}
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              body: "**Revue Codex**\n\n" + process.env.MESSAGE,
+            });

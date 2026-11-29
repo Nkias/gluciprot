@@ -1,5 +1,7 @@
 # Gluciprote
 
+[![CI](https://github.com/Nkias/gluciprot/actions/workflows/ci.yml/badge.svg)](https://github.com/Nkias/gluciprot/actions/workflows/ci.yml)
+
 An iOS app for people with diabetes who want to count carbohydrates and protein without weighing everything
 by hand. You build it yourself. It is based on [Loop](https://loopkit.github.io/loopdocs/) and works with a
 FreeStyle Libre sensor and a Medtrum pump.

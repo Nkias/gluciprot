@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tests-loopv4kit:
+    name: Tests LoopV4Kit
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: swift test
+        working-directory: LoopV4Kit
+        run: swift test
+
+  compilation-glucoprotkit:
+    name: Compilation GlucoprotKit (iOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: xcodebuild
+        working-directory: GlucoprotKit
+        run: xcodebuild -scheme GlucoprotKit -destination 'generic/platform=iOS Simulator' build
+
+  tests-python:
+    name: Tests Python
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install pytest
+      - name: pytest
+        working-directory: gluciprote/v4
+        run: python -m pytest -q
+
+  compilation-application:
+    name: Compilation de l'application complète
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - name: Appliquer les patchs de Gluciprote
+        run: ./gluciprote/appliquer-patchs.sh
+      - name: xcodebuild (sans signature)
+        run: |
+          xcodebuild -workspace LoopWorkspace.xcworkspace -scheme LoopWorkspace -configuration Debug \
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build

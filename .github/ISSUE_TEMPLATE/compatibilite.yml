@@ -1,0 +1,40 @@
+name: Compatibilité pompe ou capteur
+description: Signaler qu'une pompe ou un capteur marche, ne marche pas ou pourrait être pris en charge
+labels: ["compatibilité"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gluciprote s'appuie sur Loop, LoopKit et ses modules. Pour un matériel absent de Loop, regarde d'abord [LoopDocs](https://loopkit.github.io/loopdocs/).
+  - type: dropdown
+    id: type
+    attributes:
+      label: Matériel concerné
+      options:
+        - Pompe
+        - Capteur de glucose
+        - Autre
+    validations:
+      required: true
+  - type: input
+    id: modele
+    attributes:
+      label: Marque, modèle et version
+    validations:
+      required: true
+  - type: dropdown
+    id: etat
+    attributes:
+      label: Situation
+      options:
+        - Ça fonctionne chez moi
+        - Ça fonctionne en partie
+        - Ça ne fonctionne pas
+        - Je voudrais que ce soit pris en charge
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Détails
+      description: Ce que tu as essayé, versions, messages d'erreur.
