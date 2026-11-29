@@ -1,0 +1,89 @@
+# Nightscout pour Loop (capteur Libre via LibreLinkUp)
+# Stack séparée de /root/docker-compose.yml : seul Nightscout est exposé, via le Traefik existant.
+# Secrets dans /root/nightscout/.env (chmod 600).
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '5'
+
+services:
+  mongo:
+    image: mongo:5.0.32
+    restart: always
+    volumes:
+      - ns_mongo_data:/data/db
+    networks:
+      - ns_internal
+    logging: *default-logging
+
+  nightscout:
+    image: nightscout/cgm-remote-monitor:latest
+    restart: always
+    depends_on:
+      - mongo
+    networks:
+      - ns_internal
+      - root_default
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=root_default
+      - traefik.http.routers.loop-ns.rule=Host(`${NS_DOMAIN}`)
+      - traefik.http.routers.loop-ns.entrypoints=web,websecure
+      - traefik.http.routers.loop-ns.tls=true
+      - traefik.http.routers.loop-ns.tls.certresolver=mytlschallenge
+      - traefik.http.services.loop-ns.loadbalancer.server.port=1337
+    environment:
+      NODE_ENV: production
+      TZ: Europe/Paris
+      INSECURE_USE_HTTP: 'true'
+      NIGHTSCOUT_HOSTNAME: '0.0.0.0'
+      MONGO_CONNECTION: mongodb://mongo:27017/nightscout
+      API_SECRET: ${API_SECRET}
+      # Données de santé : rien n'est lisible sans authentification
+      AUTH_DEFAULT_ROLES: denied
+      DISPLAY_UNITS: mg/dl
+      LANGUAGE: fr
+      TIME_FORMAT: '24'
+      ENABLE: careportal iob cob basal bwp cage sage iage bage pump loop override
+      SHOW_PLUGINS: loop pump iob cob basal
+      SHOW_FORECAST: loop
+    logging: *default-logging
+
+  librelink-up:
+    image: timoschlueter/nightscout-librelink-up:latest
+    restart: always
+    depends_on:
+      - nightscout
+    # Démarré seulement une fois les identifiants LibreLinkUp renseignés dans .env
+    profiles:
+      - libre
+    # ns_egress : accès sortant vers les serveurs LibreLinkUp d'Abbott
+    networks:
+      - ns_internal
+      - ns_egress
+    environment:
+      LINK_UP_USERNAME: ${LINK_UP_USERNAME}
+      LINK_UP_PASSWORD: ${LINK_UP_PASSWORD}
+      LINK_UP_REGION: ${LINK_UP_REGION}
+      LINK_UP_TIME_INTERVAL: '1'
+      # Liaison interne directe, sans passer par Internet
+      NIGHTSCOUT_URL: nightscout:1337
+      NIGHTSCOUT_DISABLE_HTTPS: 'true'
+      NIGHTSCOUT_API_TOKEN: ${API_SECRET_SHA1}
+      NIGHTSCOUT_DEVICE_NAME: librelink-up
+      RETRY_ATTEMPTS: '2'
+      RETRY_INTERVAL_SECONDS: '30'
+      LOG_LEVEL: info
+    logging: *default-logging
+
+networks:
+  ns_internal:
+    internal: true
+  ns_egress:
+  root_default:
+    external: true
+
+volumes:
+  ns_mongo_data:

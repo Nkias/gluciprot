@@ -1,0 +1,51 @@
+## Build
+DerivedData/
+
+## Settings
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3
+xcuserdata/
+
+## Other
+*.moved-aside
+*.xccheckout
+*.xcscmblueprint
+*.xcuserstate
+.DS_Store
+
+## Obj-C/Swift specific
+*.hmap
+*.ipa
+
+## Playgrounds
+*.playground
+playground.xcworkspace
+timeline.xctimeline
+
+# Dossiers de compilation locaux
+build/
+build-device/
+
+# Compilation locale
+.build/
+
+# Secrets et données personnelles : ne jamais committer
+.env
+*.env
+!.env.example
+trousseau.json
+*export*.json
+*export*.csv
+*export*.pdf
+log
+*.log
+
+# Python
+__pycache__/
+.pytest_cache/

@@ -1,0 +1,22 @@
+#include? "../../LoopConfigOverride.xcconfig"
+
+// Override this if you don't want the default com.${DEVELOPMENT_TEAM}.loopkit that loop uses
+// MAIN_APP_BUNDLE_IDENTIFIER = com.myname.loop
+
+// Customize this to change the app name displayed
+//MAIN_APP_DISPLAY_NAME = Loop
+
+// Customize this to change the URL to open Loop to something other than the display name
+//URL_SCHEME_NAME = $(MAIN_APP_DISPLAY_NAME)
+
+// Features
+// Simulateurs de pompe et de capteur retirés (2026-10-28) : seule une vraie pompe peut être choisie.
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) SIRI_DISABLED EXPERIMENTAL_FEATURES_ENABLED ALLOW_ALGORITHM_EXPERIMENTS DEBUG_FEATURES_ENABLED
+
+// Mets ici l'identifiant de ton équipe Apple (Team ID) pour la signature : developer.apple.com › Compte › Adhésion.
+// Avec la compilation dans le navigateur (GitHub Actions), il est renseigné par le secret TEAMID.
+LOOP_DEVELOPMENT_TEAM =
+
+// Nom affiché sous l'icône (Gluciprote depuis le 2026-11-10). Le schéma d'URL reste « Loop » (widgets, raccourcis).
+MAIN_APP_DISPLAY_NAME = Gluciprote
+URL_SCHEME_NAME = Loop

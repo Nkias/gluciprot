@@ -1,0 +1,581 @@
+diff --git a/LoopKit/CarbKit/CarbStore.swift b/LoopKit/CarbKit/CarbStore.swift
+index c048991d9c4e4baa389fc214b54a63d045f69564..ba8a5918556d80a500fd20133c95abc88bea6dc2 100644
+--- a/LoopKit/CarbKit/CarbStore.swift
++++ b/LoopKit/CarbKit/CarbStore.swift
+@@ -571,7 +571,7 @@ extension CarbStore {
+     private func saveEntryToHealthKit(_ object: CachedCarbObject) {
+         dispatchPrecondition(condition: .onQueue(queue))
+ 
+-        guard let hkSampleStore else {
++        guard let hkSampleStore, hkSampleStore.storesSamples else {
+             return
+         }
+ 
+@@ -651,7 +651,7 @@ extension CarbStore {
+         dispatchPrecondition(condition: .onQueue(queue))
+ 
+         // If the object does not have a UUID, then it was never saved to HealthKit, so no need to delete
+-        guard object.uuid != nil, let hkSampleStore else {
++        guard object.uuid != nil, let hkSampleStore, hkSampleStore.storesSamples else {
+             return
+         }
+ 
+diff --git a/LoopKit/GlucoseKit/GlucoseStore.swift b/LoopKit/GlucoseKit/GlucoseStore.swift
+index 866aca184a7b4a4c9c221228adc6cd91371783fb..6597a5bd19fedacef62c3751a9be09d382d5eac0 100644
+--- a/LoopKit/GlucoseKit/GlucoseStore.swift
++++ b/LoopKit/GlucoseKit/GlucoseStore.swift
+@@ -135,7 +135,7 @@ public final class GlucoseStore {
+     
+     // If HealthKit sharing is not authorized, `nil` will prevent later storage
+     var healthKitStorageDelayIfAllowed: TimeInterval? {
+-        guard let hkSampleStore, hkSampleStore.sharingAuthorized else {
++        guard let hkSampleStore, hkSampleStore.storesSamples, hkSampleStore.sharingAuthorized else {
+             return nil
+         }
+         return healthKitStorageDelay
+@@ -428,7 +428,7 @@ extension GlucoseStore {
+         dispatchPrecondition(condition: .onQueue(queue))
+         var error: Error?
+         
+-        guard let hkSampleStore else {
++        guard let hkSampleStore, hkSampleStore.storesSamples else {
+             return
+         }
+ 
+@@ -612,7 +612,7 @@ extension GlucoseStore {
+     public func purgeAllGlucoseSamples(healthKitPredicate: NSPredicate, completion: @escaping (Error?) -> Void) {
+         queue.async {
+             let storeError = self.purgeCachedGlucoseObjects()
+-            if let hkSampleStore = self.hkSampleStore {
++            if let hkSampleStore = self.hkSampleStore, hkSampleStore.storesSamples {
+                 hkSampleStore.healthStore.deleteObjects(of: HealthKitSampleStore.glucoseType, predicate: healthKitPredicate) { _, _, healthKitError in
+                     self.queue.async {
+                         if let error = storeError ?? healthKitError {
+@@ -677,7 +677,7 @@ extension GlucoseStore {
+     private func purgeExpiredManagedDataFromHealthKit(before date: Date) {
+         dispatchPrecondition(condition: .onQueue(queue))
+ 
+-        guard let managedDataInterval = managedDataInterval, let hkSampleStore else {
++        guard let managedDataInterval = managedDataInterval, let hkSampleStore, hkSampleStore.storesSamples else {
+             return
+         }
+ 
+diff --git a/LoopKit/HealthKitSampleStore.swift b/LoopKit/HealthKitSampleStore.swift
+index 7f3347a2e4b647b2cdf53856f901bb942cf7c953..f02d43a802ac5b4f8e89de87717c1cfd06b3ffa7 100644
+--- a/LoopKit/HealthKitSampleStore.swift
++++ b/LoopKit/HealthKitSampleStore.swift
+@@ -79,6 +79,9 @@ public class HealthKitSampleStore {
+     /// Whether the store is observing changes to types
+     public let observationEnabled: Bool
+ 
++    /// Glucoprot : faux, les stores n'écrivent ni ne suppriment plus rien dans Santé (Gluciprote s'en charge).
++    public var storesSamples = true
++
+     public var delegate: HealthKitSampleStoreDelegate?
+ 
+     // Testing
+diff --git a/LoopKit/Insulin/ExponentialInsulinModelPreset.swift b/LoopKit/Insulin/ExponentialInsulinModelPreset.swift
+index 7ba9842cfc9ce0554e9bd5ef8fb234b7fa2c2652..aeb8f667810179fcab8b430a2ad45028de4b27df 100644
+--- a/LoopKit/Insulin/ExponentialInsulinModelPreset.swift
++++ b/LoopKit/Insulin/ExponentialInsulinModelPreset.swift
+@@ -18,16 +18,17 @@ public enum ExponentialInsulinModelPreset: String, Codable {
+ 
+ // MARK: - Model generation
+ extension ExponentialInsulinModelPreset {
++    /// Gluciprote : 4 h pour les insulines rapides (Dr Clavier, 03/11/2026), au lieu de 6 h dans Loop d'origine.
+     public var actionDuration: TimeInterval {
+         switch self {
+         case .rapidActingAdult:
+-            return .minutes(360)
++            return .minutes(240)
+         case .rapidActingChild:
+-            return .minutes(360)
++            return .minutes(240)
+         case .fiasp:
+-            return .minutes(360)
++            return .minutes(240)
+         case .lyumjev:
+-            return .minutes(360)
++            return .minutes(240)
+         case .afrezza:
+             return .minutes(300)
+         }
+diff --git a/LoopKit/Insulin/InsulinModelProvider.swift b/LoopKit/Insulin/InsulinModelProvider.swift
+index f99aca82206d8c909168d73a61ae26ed6b520570..805be3f2f3081b543673cfa31849e9d5d46875f2 100644
+--- a/LoopKit/Insulin/InsulinModelProvider.swift
++++ b/LoopKit/Insulin/InsulinModelProvider.swift
+@@ -5,8 +5,19 @@
+ //  Copyright © 2017 LoopKit Authors. All rights reserved.
+ //
+ 
++import Foundation
++
+ public protocol InsulinModelProvider {
+     func model(for type: InsulinType?) -> InsulinModel
++    /// Gluciprote : modèle d'une dose commencée à `date`. Chaque dose garde la durée d'action en vigueur à son
++    /// injection (`DatedInsulinModelProvider`) ; par défaut, le modèle actuel.
++    func model(for type: InsulinType?, at date: Date) -> InsulinModel
++}
++
++extension InsulinModelProvider {
++    public func model(for type: InsulinType?, at date: Date) -> InsulinModel {
++        model(for: type)
++    }
+ }
+ 
+ public struct PresetInsulinModelProvider: InsulinModelProvider {
+@@ -44,3 +55,191 @@ public struct StaticInsulinModelProvider: InsulinModelProvider {
+ }
+ 
+ 
++
++// MARK: - Gluciprote : durée d'action réglée par le patient, datée
++
++/// Réglage d'insuline en vigueur à partir de `date` : durée d'action choisie par le patient, et modèle (pic, délai).
++public struct InsulinActionSetting: Codable, Equatable {
++    public var date: Date
++    public var actionDuration: TimeInterval
++    public var model: ExponentialInsulinModelPreset
++
++    public init(date: Date, actionDuration: TimeInterval, model: ExponentialInsulinModelPreset) {
++        self.date = date
++        self.actionDuration = actionDuration
++        self.model = model
++    }
++}
++
++/// Historique des réglages d'insuline : la seule source de la durée d'action, dans Loop comme dans Gluciprote et le
++/// moteur v4. Un changement ne vaut que pour l'avenir : chaque dose est calculée avec l'entrée en vigueur à son début.
++public struct InsulinActionHistory: Codable, Equatable {
++    public static let minimumDuration: TimeInterval = .hours(3)
++    public static let maximumDuration: TimeInterval = .hours(8)
++    public static let durationStep: TimeInterval = .minutes(30)
++
++    /// Triées par date, jamais vide.
++    public private(set) var entries: [InsulinActionSetting]
++
++    /// nil : entrées vides ou invalides.
++    public init?(entries: [InsulinActionSetting]) {
++        let sorted = entries.sorted { $0.date < $1.date }
++        guard !sorted.isEmpty, sorted.allSatisfy({ Self.isValid(duration: $0.actionDuration, model: $0.model) }) else { return nil }
++        self.entries = sorted
++    }
++
++    /// Historique de départ : 6 h jusqu'au passage à 4 h (03/11/2026 21:34:50, commit 34b4687 de Gluciprote), puis la
++    /// durée du modèle.
++    public static func initial(model: ExponentialInsulinModelPreset) -> InsulinActionHistory {
++        let switchDate = ISO8601DateFormatter().date(from: "2026-11-03T20:34:50Z")!
++        return InsulinActionHistory(entries: [
++            InsulinActionSetting(date: .distantPast, actionDuration: .hours(6), model: model),
++            // Fait passé, figé : ne suit pas le préréglage de LoopKit s'il change un jour.
++            InsulinActionSetting(date: switchDate, actionDuration: .minutes(240), model: model),
++        ])!
++    }
++
++    /// Entre 3 h et 8 h, et plus de deux fois le pic (condition de la courbe exponentielle).
++    public static func isValid(duration: TimeInterval, model: ExponentialInsulinModelPreset) -> Bool {
++        duration.isFinite && duration >= minimumDuration - 1 && duration <= maximumDuration + 1
++            && duration > 2 * model.peakActivity
++    }
++
++    /// Entrée en vigueur à `date` ; avant la première, la première.
++    public func setting(at date: Date) -> InsulinActionSetting {
++        entries.last { $0.date <= date } ?? entries[0]
++    }
++
++    /// Ajoute un réglage qui prend effet à `setting.date`, jamais avant le dernier : on ne réécrit pas le passé.
++    /// false : invalide, antérieur au dernier, ou identique au réglage en vigueur.
++    @discardableResult
++    public mutating func append(_ setting: InsulinActionSetting) -> Bool {
++        guard Self.isValid(duration: setting.actionDuration, model: setting.model),
++              let last = entries.last, setting.date >= last.date,
++              last.actionDuration != setting.actionDuration || last.model != setting.model else { return false }
++        entries.append(setting)
++        return true
++    }
++
++    /// Durée à remonter pour retrouver toutes les doses encore actives à `now` : le maximum des durées des entrées
++    /// en vigueur pendant les `durée` dernières heures, délai compris.
++    public func longestActiveDuration(now: Date) -> TimeInterval {
++        var longest: TimeInterval = 0
++        for (index, entry) in entries.enumerated() {
++            let total = entry.actionDuration + entry.model.delay
++            let end = index + 1 < entries.count ? entries[index + 1].date : .distantFuture
++            if end > now.addingTimeInterval(-total) { longest = max(longest, total) }
++        }
++        return longest
++    }
++
++    /// Modèle exponentiel de Loop pour un réglage ; pic et délai du type d'insuline de la pompe s'il est connu.
++    public static func model(_ setting: InsulinActionSetting, type: InsulinType?) -> ExponentialInsulinModel {
++        let preset: ExponentialInsulinModelPreset
++        switch type {
++        case .fiasp: preset = .fiasp
++        case .lyumjev: preset = .lyumjev
++        case .afrezza: preset = .afrezza
++        default: preset = setting.model
++        }
++        return ExponentialInsulinModel(actionDuration: setting.actionDuration, peakActivityTime: preset.peakActivity,
++                                       delay: preset.delay)
++    }
++}
++
++/// Fournisseur de Loop quand l'historique est en place : chaque dose avec le réglage de sa date, les nouvelles doses
++/// avec celui d'aujourd'hui.
++public struct DatedInsulinModelProvider: InsulinModelProvider {
++    public let history: InsulinActionHistory
++
++    public init(history: InsulinActionHistory) {
++        self.history = history
++    }
++
++    public func model(for type: InsulinType?) -> InsulinModel {
++        model(for: type, at: Date())
++    }
++
++    public func model(for type: InsulinType?, at date: Date) -> InsulinModel {
++        InsulinActionHistory.model(history.setting(at: date), type: type)
++    }
++}
++
++extension InsulinActionHistory {
++    /// Clé dans les UserDefaults de l'App Group : Loop, son widget et Gluciprote dans Loop lisent le même historique.
++    public static let defaultsKey = "com.loopkit.Loop.insulinActionHistory"
++
++    /// Données brutes enregistrées, nil si absentes.
++    public static func storedData(in defaults: UserDefaults?) -> Data? {
++        defaults?.data(forKey: defaultsKey)
++    }
++
++    /// Historique enregistré ; nil s'il est absent ou illisible. Voir `load(from:)` pour un historique abîmé.
++    public static func stored(in defaults: UserDefaults?) -> InsulinActionHistory? {
++        guard case .loaded(let history, dropped: 0)? = load(from: defaults) else { return nil }
++        return history
++    }
++
++    public enum Loaded: Equatable {
++        /// `dropped` : entrées illisibles ou invalides écartées.
++        case loaded(InsulinActionHistory, dropped: Int)
++        /// Aucune entrée utilisable.
++        case unreadable
++    }
++
++    /// nil : rien d'enregistré. Une entrée abîmée (valeur hors bornes, modèle inconnu) est écartée seule : les autres
++    /// restent valables.
++    public static func load(from defaults: UserDefaults?) -> Loaded? {
++        guard let data = storedData(in: defaults) else { return nil }
++        guard let raw = try? JSONDecoder().decode([LenientSetting].self, from: data) else { return .unreadable }
++        let valid = raw.compactMap(\.setting).filter { isValid(duration: $0.actionDuration, model: $0.model) }
++        guard let history = InsulinActionHistory(entries: valid) else { return .unreadable }
++        return .loaded(history, dropped: raw.count - valid.count)
++    }
++
++    /// Marge de la reprise : au-delà de la plus longue durée permise (délai compris), plus aucune dose n'agit.
++    public static let recoveryLookback: TimeInterval = maximumDuration + .hours(1)
++
++    /// Reprise prudente d'un historique abîmé (entrée écartée, ou datée dans le futur) : toutes les doses encore
++    /// actives, et les suivantes, prennent la durée la plus longue connue (entrées lisibles et historique initial).
++    /// Une durée plus longue laisse plus d'insuline active à tout instant, donc Loop propose moins. Les entrées plus
++    /// anciennes que `now − recoveryLookback`, sans effet aujourd'hui, sont gardées pour l'historique.
++    public static func recovered(from valid: [InsulinActionSetting], model: ExponentialInsulinModelPreset,
++                                 now: Date) -> InsulinActionHistory {
++        let initial = initial(model: model).entries
++        let longest = (valid + initial).map(\.actionDuration).filter { isValid(duration: $0, model: model) }.max() ?? .hours(6)
++        let cutoff = now.addingTimeInterval(-recoveryLookback)
++        let kept = (valid.isEmpty ? initial : valid).filter { $0.date < cutoff }
++        return InsulinActionHistory(entries: kept + [InsulinActionSetting(date: cutoff, actionDuration: longest, model: model)])!
++    }
++
++    /// Historique à utiliser : l'enregistré s'il est intact, sinon la reprise prudente (`recovered == true`, à
++    /// enregistrer et signaler). nil : rien d'enregistré. Loop et son widget passent tous deux par ici.
++    public static func resolved(in defaults: UserDefaults?, model: ExponentialInsulinModelPreset,
++                                now: Date) -> (history: InsulinActionHistory, recovered: Bool)? {
++        switch load(from: defaults) {
++        case nil:
++            return nil
++        case .loaded(let history, dropped: 0)? where history.entries.last!.date <= now.addingTimeInterval(60):
++            return (history, false)
++        case .loaded(let history, _)?:
++            // Entrée écartée, ou réglage daté dans le futur (horloge avancée puis corrigée).
++            return (recovered(from: history.entries.filter { $0.date <= now }, model: model, now: now), true)
++        case .unreadable?:
++            return (recovered(from: [], model: model, now: now), true)
++        }
++    }
++
++    private struct LenientSetting: Decodable {
++        let setting: InsulinActionSetting?
++        init(from decoder: Decoder) throws {
++            setting = try? InsulinActionSetting(from: decoder)
++        }
++    }
++
++    public func store(in defaults: UserDefaults?) {
++        if let data = try? JSONEncoder().encode(entries) {
++            defaults?.set(data, forKey: Self.defaultsKey)
++        }
++    }
++}
+diff --git a/LoopKit/InsulinKit/InsulinDeliveryStore.swift b/LoopKit/InsulinKit/InsulinDeliveryStore.swift
+index 4b18e18d136011e3bd09dd5a5e9cfb03e4adbed4..7607a98aefe4bc729f723db4d26bea31afdd363f 100644
+--- a/LoopKit/InsulinKit/InsulinDeliveryStore.swift
++++ b/LoopKit/InsulinKit/InsulinDeliveryStore.swift
+@@ -573,7 +573,7 @@ extension InsulinDeliveryStore {
+     private func saveEntriesToHealthKit(_ sampleObjects: [(HKQuantitySample, CachedInsulinDeliveryObject)]) {
+         dispatchPrecondition(condition: .onQueue(queue))
+ 
+-        guard storeSamplesToHealthKit, !sampleObjects.isEmpty, let hkSampleStore else {
++        guard storeSamplesToHealthKit, !sampleObjects.isEmpty, let hkSampleStore, hkSampleStore.storesSamples else {
+             return
+         }
+ 
+@@ -645,7 +645,7 @@ extension InsulinDeliveryStore {
+                     }
+                     
+                     let healthKitPredicate = HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeySyncIdentifier, allowedValues: [syncIdentifier])
+-                    if let hkSampleStore = self.hkSampleStore {
++                    if let hkSampleStore = self.hkSampleStore, hkSampleStore.storesSamples {
+                         hkSampleStore.healthStore.deleteObjects(of: HealthKitSampleStore.insulinQuantityType, predicate: healthKitPredicate)
+                         { success, deletedObjectCount, error in
+                             if let error = error {
+@@ -748,7 +748,7 @@ extension InsulinDeliveryStore {
+     ///   - healthKitPredicate: The HealthKit device predicate to match HealthKit insulin samples.
+     ///   - completion: The completion handler returning any error.
+     public func purgeAllDoseEntries(healthKitPredicate: NSPredicate, completion: @escaping (Error?) -> Void) {
+-        if let hkSampleStore {
++        if let hkSampleStore, hkSampleStore.storesSamples {
+             queue.async {
+                 let storeError = self.purgeCachedInsulinDeliveryObjects(matching: nil)
+                 hkSampleStore.healthStore.deleteObjects(of: HealthKitSampleStore.insulinQuantityType, predicate: healthKitPredicate) { _, _, healthKitError in
+@@ -758,6 +758,13 @@ extension InsulinDeliveryStore {
+                     }
+                 }
+             }
++        } else if hkSampleStore != nil {
++            // Glucoprot : Santé n'est pas touché, seul le cache est vidé.
++            queue.async {
++                let storeError = self.purgeCachedInsulinDeliveryObjects(matching: nil)
++                self.handleUpdatedDoseData()
++                completion(storeError)
++            }
+         }
+     }
+ 
+diff --git a/LoopKit/InsulinKit/InsulinMath.swift b/LoopKit/InsulinKit/InsulinMath.swift
+index c887323c75c40bcf2582c211f0e99290559a1545..c0b9ef1ef5161487f2545c66c0b7278223af8f01 100644
+--- a/LoopKit/InsulinKit/InsulinMath.swift
++++ b/LoopKit/InsulinKit/InsulinMath.swift
+@@ -591,7 +591,7 @@ extension Collection where Element == DoseEntry {
+ 
+         repeat {
+             let value = reduce(0) { (value, dose) -> Double in
+-                return value + dose.insulinOnBoard(at: date, model: insulinModelProvider.model(for: dose.insulinType), delta: delta)
++                return value + dose.insulinOnBoard(at: date, model: insulinModelProvider.model(for: dose.insulinType, at: dose.startDate), delta: delta)
+             }
+ 
+             values.append(InsulinValue(startDate: date, value: value))
+@@ -632,7 +632,7 @@ extension Collection where Element == DoseEntry {
+         repeat {
+             let value = reduce(0) { (value, dose) -> Double in
+                 let isf = insulinSensitivity.quantity(at: dose.startDate).doubleValue(for: unit)
+-                let doseEffect = dose.glucoseEffect(at: date, model: insulinModelProvider.model(for: dose.insulinType), insulinSensitivity: isf, delta: delta)
++                let doseEffect = dose.glucoseEffect(at: date, model: insulinModelProvider.model(for: dose.insulinType, at: dose.startDate), insulinSensitivity: isf, delta: delta)
+                 return value + doseEffect
+             }
+ 
+@@ -681,7 +681,7 @@ extension Collection where Element == DoseEntry {
+                     preconditionFailure("ISF History must cover dose startDates")
+                 }
+                 let isf = isfScheduleValue.value.doubleValue(for: unit)
+-                let doseEffect = dose.glucoseEffect(at: date, model: insulinModelProvider.model(for: dose.insulinType), insulinSensitivity: isf, delta: delta)
++                let doseEffect = dose.glucoseEffect(at: date, model: insulinModelProvider.model(for: dose.insulinType, at: dose.startDate), insulinSensitivity: isf, delta: delta)
+                 return value + doseEffect
+             }
+ 
+@@ -731,7 +731,7 @@ extension Collection where Element == DoseEntry {
+                     return 0
+                 }
+ 
+-                let model = insulinModelProvider.model(for: dose.insulinType)
++                let model = insulinModelProvider.model(for: dose.insulinType, at: dose.startDate)
+ 
+                 // Sum effects over pertinent ISF timeline segments
+                 let isfSegments = insulinSensitivityTimeline.filterDateRange(lastDate, date)
+@@ -780,7 +780,7 @@ extension Collection where Element == DoseEntry {
+                     return 0
+                 }
+ 
+-                let model = insulinModelProvider.model(for: dose.insulinType)
++                let model = insulinModelProvider.model(for: dose.insulinType, at: dose.startDate)
+ 
+                 // Sum effects over pertinent ISF timeline segments
+                 let isfSegments = insulinSensitivityTimeline.filterDateRange(lastDate, date)
+diff --git a/LoopKitTests/DoseStoreTests.swift b/LoopKitTests/DoseStoreTests.swift
+index 7417c4b487303d6467809af079d446cb269c6c85..26de4c55b60308dcd2a1f58662d87d015be92795 100644
+--- a/LoopKitTests/DoseStoreTests.swift
++++ b/LoopKitTests/DoseStoreTests.swift
+@@ -1428,7 +1428,8 @@ class DoseStoreEffectTests: PersistenceControllerTestCase {
+     override func setUp() {
+         super.setUp()
+         let healthStore = HKHealthStoreMock()
+-        let exponentialInsulinModel: InsulinModel = ExponentialInsulinModelPreset.rapidActingAdult
++        // Données de test calculées avec le préréglage d'origine (6 h) : voir UpstreamPresetProvider.
++        let exponentialInsulinModel: InsulinModel = UpstreamPresetProvider(defaultModel: .rapidActingAdult).model(for: nil)
+         let startDate = dateFormatter.date(from: "2015-07-13T12:00:00")!
+ 
+         let sampleStore = HealthKitSampleStore(
+diff --git a/LoopKitTests/InsulinMathTests.swift b/LoopKitTests/InsulinMathTests.swift
+index 290ac9b2e94b28b5fd3131f82c048959f474ad6f..b3245f77e612624a3af05da1e8211808224ebd6f 100644
+--- a/LoopKitTests/InsulinMathTests.swift
++++ b/LoopKitTests/InsulinMathTests.swift
+@@ -39,8 +39,10 @@ class InsulinMathTests: XCTestCase {
+     
+     private let exponentialModel = ExponentialInsulinModel(actionDuration: TimeInterval(minutes: 360), peakActivityTime: TimeInterval(minutes: 75))
+     
+-    let insulinModelSettings = StaticInsulinModelProvider(ExponentialInsulinModelPreset.rapidActingAdult)
+-    let insulinModelDuration = ExponentialInsulinModelPreset.rapidActingAdult.effectDuration
++    // Données de test de LoopKit calculées avec les préréglages d'origine (6 h) ; Gluciprote règle la durée à part
++    // (InsulinActionHistory, testée plus bas) : ici on vérifie le calcul, pas la durée.
++    let insulinModelSettings = UpstreamPresetProvider(defaultModel: .rapidActingAdult)
++    let insulinModelDuration = UpstreamPresetProvider.effectDuration
+     
+     let walshModelSettings = StaticInsulinModelProvider( WalshInsulinModel(actionDuration: TimeInterval(hours: 4)))
+     let walshModelDuration = WalshInsulinModel(actionDuration: TimeInterval(hours: 4)).effectDuration
+@@ -383,8 +385,8 @@ class InsulinMathTests: XCTestCase {
+             DoseEntry(type: .bolus, startDate: f("2018-05-15 14:52:51 +0000"), endDate: f("2018-05-15 15:52:51 +0000"), value: 0.9, unit: .units, syncIdentifier: "01004a004a006d006e22354312", scheduledBasalRate: nil, insulinType: .novolog),
+         ]
+ 
+-        let insulinModelProvider = PresetInsulinModelProvider(defaultRapidActingModel: ExponentialInsulinModelPreset.rapidActingChild)
+-        let iobWithModel = dosesWithModel.insulinOnBoard(insulinModelProvider: insulinModelProvider, longestEffectDuration: ExponentialInsulinModelPreset.rapidActingChild.effectDuration)
++        let insulinModelProvider = UpstreamPresetProvider(defaultModel: .rapidActingChild)
++        let iobWithModel = dosesWithModel.insulinOnBoard(insulinModelProvider: insulinModelProvider, longestEffectDuration: UpstreamPresetProvider.effectDuration)
+         
+         XCTAssertEqual(iobWithoutModel.count, iobWithModel.count)
+ 
+@@ -1296,3 +1298,126 @@ class InsulinMathTests: XCTestCase {
+     }
+ 
+ }
++
++/// Gluciprote : durée d'action datée, chaque dose garde le réglage en vigueur à son début.
++class InsulinActionHistoryTests: XCTestCase {
++    let change = Date(timeIntervalSinceReferenceDate: 815_000_100)   // multiple de 5 min
++
++    var history: InsulinActionHistory {
++        var h = InsulinActionHistory(entries: [InsulinActionSetting(date: .distantPast, actionDuration: .hours(4), model: .rapidActingAdult)])!
++        XCTAssertTrue(h.append(InsulinActionSetting(date: change, actionDuration: .hours(7), model: .rapidActingAdult)))
++        return h
++    }
++
++    func bolus(_ date: Date) -> DoseEntry {
++        DoseEntry(type: .bolus, startDate: date, endDate: date, value: 2, unit: .units)
++    }
++
++    func testEachDoseKeepsTheDurationOfItsInjection() {
++        let provider = DatedInsulinModelProvider(history: history)
++        XCTAssertEqual(provider.model(for: nil, at: change.addingTimeInterval(-60)).effectDuration, .hours(4) + .minutes(10))
++        XCTAssertEqual(provider.model(for: nil, at: change).effectDuration, .hours(7) + .minutes(10))
++        XCTAssertEqual(provider.model(for: nil, at: .distantPast).effectDuration, .hours(4) + .minutes(10))
++    }
++
++    func testInsulinOnBoardDuringTheTransition() {
++        let provider = DatedInsulinModelProvider(history: history)
++        let before = bolus(change.addingTimeInterval(-.hours(1)))
++        let after = bolus(change.addingTimeInterval(.minutes(5)))
++        let at = change.addingTimeInterval(.hours(4) + .minutes(30))
++        // La dose d'avant est épuisée (4 h + délai), celle d'après agit encore sur 7 h.
++        let iob = [before, after].insulinOnBoard(insulinModelProvider: provider, longestEffectDuration: .hours(8), from: at, to: at)
++        let last = iob.last!
++        XCTAssertEqual(last.startDate, at)
++        let expected = after.insulinOnBoard(at: at, model: provider.model(for: nil, at: after.startDate), delta: .minutes(5))
++        XCTAssertEqual(last.value, expected, accuracy: 1e-9)
++        XCTAssertGreaterThan(expected, 0.1)
++        XCTAssertEqual(before.insulinOnBoard(at: at, model: provider.model(for: nil, at: before.startDate), delta: .minutes(5)), 0, accuracy: 1e-9)
++    }
++
++    func testOnlyForwardValidChanges() {
++        var h = history
++        XCTAssertFalse(h.append(InsulinActionSetting(date: change.addingTimeInterval(-1), actionDuration: .hours(5), model: .rapidActingAdult)))
++        XCTAssertFalse(h.append(InsulinActionSetting(date: change.addingTimeInterval(60), actionDuration: .hours(9), model: .rapidActingAdult)))
++        XCTAssertFalse(h.append(InsulinActionSetting(date: change.addingTimeInterval(60), actionDuration: .hours(7), model: .rapidActingAdult)))
++        XCTAssertNil(InsulinActionHistory(entries: []))
++    }
++
++    func testLongestActiveDurationCoversStillActiveDoses() {
++        var h = history
++        XCTAssertTrue(h.append(InsulinActionSetting(date: change.addingTimeInterval(.hours(1)), actionDuration: .hours(4), model: .rapidActingAdult)))
++        // 2 h après le retour à 4 h : des doses à 7 h sont encore actives.
++        XCTAssertEqual(h.longestActiveDuration(now: change.addingTimeInterval(.hours(3))), .hours(7) + .minutes(10))
++        // 8 h après : seulement 4 h.
++        XCTAssertEqual(h.longestActiveDuration(now: change.addingTimeInterval(.hours(9))), .hours(4) + .minutes(10))
++    }
++
++    func testStoredRoundTrip() {
++        let defaults = UserDefaults(suiteName: "InsulinActionHistoryTests")!
++        defer { defaults.removePersistentDomain(forName: "InsulinActionHistoryTests") }
++        history.store(in: defaults)
++        XCTAssertEqual(InsulinActionHistory.stored(in: defaults), history)
++        let initial = InsulinActionHistory.initial(model: .rapidActingAdult)
++        XCTAssertEqual(initial.setting(at: Date(timeIntervalSinceReferenceDate: 815_000_000)).actionDuration, .hours(6))
++        XCTAssertEqual(initial.setting(at: Date(timeIntervalSinceReferenceDate: 815_500_000)).actionDuration, .hours(4))
++    }
++
++    /// Une entrée abîmée est écartée seule ; la reprise prend la durée la plus longue connue, à partir de maintenant.
++    func testDamagedHistoryKeepsValidEntriesAndFallsBackToLongest() throws {
++        let defaults = UserDefaults(suiteName: "InsulinActionHistoryTests.damaged")!
++        defer { defaults.removePersistentDomain(forName: "InsulinActionHistoryTests.damaged") }
++        let json = """
++        [{"date": -63114076800, "actionDuration": 14400, "model": "rapidActingAdult"},
++         {"date": 815000100, "actionDuration": 25200, "model": "rapidActingAdult"},
++         {"date": 815100000, "actionDuration": 99999, "model": "rapidActingAdult"},
++         {"date": 815200000, "actionDuration": 18000, "model": "inconnu"}]
++        """
++        defaults.set(Data(json.utf8), forKey: InsulinActionHistory.defaultsKey)
++        guard case .loaded(let loaded, let dropped)? = InsulinActionHistory.load(from: defaults) else { return XCTFail() }
++        XCTAssertEqual(dropped, 2)
++        XCTAssertEqual(loaded.entries.map(\.actionDuration), [.hours(4), .hours(7)])
++        XCTAssertNil(InsulinActionHistory.stored(in: defaults))
++        // Reprise : un bolus fait après l'entrée perdue, encore actif, prend la plus longue durée connue (7 h).
++        let now = Date(timeIntervalSinceReferenceDate: 815_300_000)
++        let resolved = try XCTUnwrap(InsulinActionHistory.resolved(in: defaults, model: .rapidActingAdult, now: now))
++        XCTAssertTrue(resolved.recovered)
++        XCTAssertEqual(resolved.history.setting(at: now).actionDuration, .hours(7))
++        XCTAssertEqual(resolved.history.setting(at: now.addingTimeInterval(-.hours(8))).actionDuration, .hours(7))
++        XCTAssertEqual(resolved.history.setting(at: .distantPast).actionDuration, .hours(4))
++        // Illisible : la plus longue durée de l'historique initial (6 h), sur toutes les doses encore actives.
++        defaults.set(Data("pas du json".utf8), forKey: InsulinActionHistory.defaultsKey)
++        XCTAssertEqual(InsulinActionHistory.load(from: defaults), .unreadable)
++        let later = Date(timeIntervalSinceReferenceDate: 815_600_000)   // après le passage à 4 h du 03/11
++        let unreadable = try XCTUnwrap(InsulinActionHistory.resolved(in: defaults, model: .rapidActingAdult, now: later))
++        XCTAssertEqual(unreadable.history.setting(at: later.addingTimeInterval(-.hours(8))).actionDuration, .hours(6))
++        // Réglage daté dans le futur : repris aussi, jamais appliqué « plus tard ».
++        var future = InsulinActionHistory.initial(model: .rapidActingAdult)
++        future.append(InsulinActionSetting(date: later.addingTimeInterval(.hours(2)), actionDuration: .hours(5), model: .rapidActingAdult))
++        future.store(in: defaults)
++        let clamped = try XCTUnwrap(InsulinActionHistory.resolved(in: defaults, model: .rapidActingAdult, now: later))
++        XCTAssertTrue(clamped.recovered)
++        XCTAssertEqual(clamped.history.setting(at: later.addingTimeInterval(.hours(3))).actionDuration, .hours(6))
++        // Intact : tel quel.
++        history.store(in: defaults)
++        XCTAssertEqual(InsulinActionHistory.resolved(in: defaults, model: .rapidActingAdult, now: later)?.recovered, false)
++    }
++}
++
++/// Préréglages de Loop d'origine (6 h, 5 h pour l'Afrezza), avec lesquels les données de test de LoopKit ont été
++/// calculées.
++struct UpstreamPresetProvider: InsulinModelProvider {
++    static let effectDuration: TimeInterval = .minutes(370)
++    var defaultModel: ExponentialInsulinModelPreset
++
++    func model(for type: InsulinType?) -> InsulinModel {
++        let preset: ExponentialInsulinModelPreset
++        switch type {
++        case .fiasp: preset = .fiasp
++        case .lyumjev: preset = .lyumjev
++        case .afrezza: preset = .afrezza
++        default: preset = defaultModel
++        }
++        return ExponentialInsulinModel(actionDuration: preset == .afrezza ? .minutes(300) : .minutes(360),
++                                       peakActivityTime: preset.peakActivity, delay: preset.delay)
++    }
++}

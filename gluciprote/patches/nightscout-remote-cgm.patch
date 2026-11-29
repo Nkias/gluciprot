@@ -1,0 +1,32 @@
+diff --git a/NightscoutRemoteCGM/NightscoutFetcher.swift b/NightscoutRemoteCGM/NightscoutFetcher.swift
+index a027c6f2db221ab0d758a5fc4f6a1cdaee6bdc4b..7af2d7b300f5476a32af3290f22fe7fd6848166f 100644
+--- a/NightscoutRemoteCGM/NightscoutFetcher.swift
++++ b/NightscoutRemoteCGM/NightscoutFetcher.swift
+@@ -25,7 +25,9 @@ final class NightscoutFetcher {
+         let client = NightscoutClient(siteURL: url, apiSecret: apiSecret)
+         
+         let intervalLength: TimeInterval = TimeInterval(60 * minutes)
+-        let maxCount = (minutes / 5) * 2 // Assume 1 entry delivered every 5 minutes. Include multiplier in case multiple glucose sources.
++        // Glucoprot : le Libre passe par LibreLinkUp avec une mesure par minute ; la valeur d'origine
++        // (une toutes les 5 min) ne couvrait que 24 min. Multiplicateur gardé pour plusieurs sources.
++        let maxCount = minutes * 2
+         let interval = DateInterval(start: Date().addingTimeInterval(-intervalLength), duration: intervalLength)
+         client.fetchGlucose(dateInterval: interval, maxCount: maxCount) { result in
+             switch result {
+diff --git a/NightscoutRemoteCGM/NightscoutRemoteCGM.swift b/NightscoutRemoteCGM/NightscoutRemoteCGM.swift
+index 2021658db3e2080c0d71f49cf489d8eac3c9b50e..dfb1d9372b49862c90a03a07223a8c437198d0e4 100644
+--- a/NightscoutRemoteCGM/NightscoutRemoteCGM.swift
++++ b/NightscoutRemoteCGM/NightscoutRemoteCGM.swift
+@@ -111,7 +111,11 @@ public class NightscoutRemoteCGM: CGMManager {
+         processQueue.async {
+             self.isFetching = true
+ 
+-            nightscoutClient.fetchRecent { fetchResult in
++            // Glucoprot : rattrape tout depuis la dernière mesure reçue (6 h au plus), pas seulement la
++            // dernière heure : sans pompe, iOS endort Loop et les trous ne se comblaient jamais.
++            let minutesSinceLatest = self.latestBackfill.map { -$0.startDate.timeIntervalSinceNow / 60 } ?? 360
++            let minutes = Int(min(360, max(60, minutesSinceLatest + 10)))
++            nightscoutClient.fetchRecent(minutes: minutes) { fetchResult in
+                 
+                 self.isFetching = false
+                 
