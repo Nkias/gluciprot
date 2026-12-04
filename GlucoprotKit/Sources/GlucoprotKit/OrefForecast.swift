@@ -234,7 +234,8 @@ enum OrefForecast {
         // Horloge (systemTime d'oref) : un repas saisi après la dernière mesure compte déjà.
         let clock = max(now, clock ?? now)
         let curve = Curve(diaHours: diaHours, model: insulinModel)
-        let doses: [Dose] = meals.filter { $0.bolus > 0 && $0.date <= clock && $0.date >= now - 14 * 3600 }
+        // Dose négative (04/12/2026) : basale coupée ou baissée par Loop, de l'insuline en moins (comme l'IOB d'oref).
+        let doses: [Dose] = meals.filter { $0.bolus != 0 && $0.date <= clock && $0.date >= now - 14 * 3600 }
             .map { ($0.date, $0.bolus) }
         let gs = glucoseStatus(data)
         let bg = gs.glucose

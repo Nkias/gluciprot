@@ -68,17 +68,45 @@ enum CorrectionBoluses {
     /// rattaché au repas s'il est fait jusqu'à 45 min avant, ou jusqu'à 35 min après.
     static let preBolusWindow: TimeInterval = 45 * 60
 
-    /// Repas tels que la prévision et les alertes doivent les voir (04/12/2026) : chaque bolus fait à part dans Loop
-    /// (déclaré après un bolus au PDM, ou envoyé depuis l'écran Loop) s'ajoute au repas le plus proche, de 45 min avant à
-    /// 35 min après ; sinon il devient une dose seule à son heure (repas sans aliment). Les bolus automatiques de Loop
-    /// n'en font jamais partie, et une dose déjà notée dans un repas n'est jamais comptée deux fois (`unmatched`).
-    /// Rien n'est écrit dans le Store : ce n'est qu'une vue pour les calculs.
+    /// Doses de Loop à compter dans les calculs de Gluciprote, selon le mode (règle de Caroline, 04/12/2026) :
+    /// - pompe pilotée par Loop : TOUT ce qui a été délivré (bolus faits à part, doses automatiques, écart de basale) ;
+    /// - mode PDM (pompe simulée) : seulement les bolus faits à part ou déclarés par l'utilisateur, seule insuline
+    ///   réellement reçue (les doses automatiques et les basales de la pompe simulée ne sont jamais arrivées).
+    static func countedLoopDoses(_ deliveries: [InsulinDelivery], pilotsRealPump: Bool) -> [InsulinDelivery] {
+        deliveries.filter { dose in
+            switch dose.kind {
+            case .bolus: return dose.units > 0 && (pilotsRealPump || !dose.automatic)
+            case .basal: return pilotsRealPump && (dose.netUnits ?? 0) != 0
+            }
+        }
+    }
+
+    /// Écart de basale (délivré − programmé, négatif pendant une baisse ou une coupure) en doses de 30 min au plus,
+    /// datées au milieu de chaque tranche.
+    static func netBasalDoses(_ dose: InsulinDelivery) -> [(date: Date, units: Double)] {
+        guard dose.kind == .basal, let net = dose.netUnits, net != 0 else { return [] }
+        let length = max(dose.end.timeIntervalSince(dose.start), 0)
+        let count = max(1, Int((length / (30 * 60)).rounded(.up)))
+        let slice = length / Double(count)
+        return (0..<count).map { (dose.start.addingTimeInterval(slice * (Double($0) + 0.5)), net / Double(count)) }
+    }
+
+    /// Repas tels que la prévision et les alertes doivent les voir (04/12/2026) : chaque bolus de Loop (fait à part,
+    /// déclaré, ou automatique quand Loop pilote la pompe) s'ajoute au repas le plus proche, de 45 min avant à 35 min
+    /// après ; sinon il devient une dose seule à son heure (repas sans aliment). L'écart de basale devient des doses
+    /// seules, négatives pendant une baisse. Une dose déjà notée dans un repas n'est jamais comptée deux fois
+    /// (`unmatched`). Passer `countedLoopDoses(…)` : le choix du mode est fait là. Rien n'est écrit dans le Store.
     static func mealsWithLoopBoluses(meals: [Meal], deliveries: [InsulinDelivery],
                                      links: [UUID: LoopMealLink] = [:]) -> [Meal] {
         let free = unmatched(deliveries: deliveries, meals: meals, links: links)
-        guard !free.isEmpty else { return meals }
+        let automatic = deliveries.filter { $0.kind == .bolus && $0.automatic && $0.units > 0 }
+        let basal = deliveries.flatMap(netBasalDoses)
+        guard !free.isEmpty || !automatic.isEmpty || !basal.isEmpty else { return meals }
         var result = meals
-        for dose in free {
+        for item in basal {
+            result.append(Meal(date: item.date, items: [], glucose: nil, bolus: item.units))
+        }
+        for dose in (free + automatic).sorted(by: { $0.start < $1.start }) {
             let candidates = result.indices.filter { index in
                 let meal = result[index]
                 return !meal.items.isEmpty

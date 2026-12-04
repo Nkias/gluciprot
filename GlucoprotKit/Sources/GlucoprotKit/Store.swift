@@ -69,8 +69,9 @@ final class Store {
     /// Nuits myAir (`SleepNights`), gardées ici pour l'historique : jamais retirées par une nouvelle lecture.
     var sleepNights: [MyAirNight] { didSet { save() } }
 
-    /// Bolus faits à part dans Loop (déclarés après un bolus au PDM, ou envoyés depuis l'écran Loop), relus à chaque
-    /// boucle (04/12/2026). Jamais enregistrés dans le fichier : la source reste Loop. Vide dans Gluciprote seule.
+    /// Doses de Loop à compter (04/12/2026), relues à chaque boucle : pompe pilotée, tout ce qui a été délivré ; mode
+    /// PDM, seulement les bolus faits à part ou déclarés (`CorrectionBoluses.countedLoopDoses`). Jamais enregistrées
+    /// dans le fichier : la source reste Loop. Vide dans Gluciprote seule.
     @ObservationIgnored var loopBoluses: [InsulinDelivery] = []
 
     /// Repas pour TOUS les calculs d'insuline (prévisions, alertes, insuline active, analyses) : les repas saisis plus

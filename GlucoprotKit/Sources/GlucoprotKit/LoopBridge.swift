@@ -595,10 +595,11 @@ public final class Glucoprot {
         let since = Calendar.current.date(byAdding: .day, value: -2, to: .now) ?? .now
         let samples = await bridge.glucoseSamples(since: since)
         store.mergeSensorReadings(samples.map { GlucoseReading(date: $0.date, mgdl: $0.mgdl, source: .loop) })
-        // Bolus des dernières 24 h vus par Loop : toutes les prévisions et alertes de Gluciprote les comptent.
+        // Doses des dernières 24 h vues par Loop, selon le mode (pilotage : tout ; PDM : bolus déclarés) : toutes les
+        // prévisions et alertes de Gluciprote les comptent.
         let dayAgo = Calendar.current.date(byAdding: .day, value: -1, to: .now) ?? .now
-        store.loopBoluses = await bridge.insulinDeliveries(start: dayAgo, end: .now)
-            .filter { $0.kind == .bolus }
+        store.loopBoluses = CorrectionBoluses.countedLoopDoses(await bridge.insulinDeliveries(start: dayAgo, end: .now),
+                                                               pilotsRealPump: bridge.pilotsRealPump)
         await libre.sync(into: store)
         await MyAirService.shared.sync(into: store)
     }

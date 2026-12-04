@@ -200,6 +200,7 @@ public enum CustomForecast {
         return (kept.filter { $0.carbs > 0 }.map {
                     MealEntry(date: $0.date.timeIntervalSinceReferenceDate, carbs: $0.carbs, dinner: $0.moment == .dinner)
                 },
-                kept.filter { $0.bolus > 0 }.map { Dose(date: $0.date.timeIntervalSinceReferenceDate, units: $0.bolus) })
+                // Dose négative (04/12/2026) : basale coupée ou baissée par Loop, de l'insuline en moins, comme dans Loop.
+                kept.filter { $0.bolus != 0 }.map { Dose(date: $0.date.timeIntervalSinceReferenceDate, units: $0.bolus) })
     }
 }

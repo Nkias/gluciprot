@@ -407,7 +407,8 @@ public enum LoopForecast {
         guard let last = sensor.last, sensitivity > 0 else { return nil }
         let now = last.date
         let curve = { (t: TimeInterval) in insulin(Date(timeIntervalSinceReferenceDate: t)) }
-        let doses = meals.filter { $0.bolus > 0 }.map { (date: $0.date.timeIntervalSinceReferenceDate, units: $0.bolus) }
+        // Dose négative (04/12/2026) : basale coupée ou baissée par Loop, de l'insuline en moins, comme dans Loop.
+        let doses = meals.filter { $0.bolus != 0 }.map { (date: $0.date.timeIntervalSinceReferenceDate, units: $0.bolus) }
         let foodStart = now - retrospectionInterval - maximumAbsorptionTime
         let entries = meals
             .filter { $0.carbs > 0 && $0.date.timeIntervalSinceReferenceDate >= foodStart }

@@ -3,6 +3,15 @@
 Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Le projet suit la numérotation
 sémantique à partir de la 1.0.0.
 
+## [1.1.1] : 2026-12-04
+
+### Corrigé
+- Prévisions de Gluciprote complètes quand Loop pilote la pompe : les doses automatiques de Loop et l'écart de basale
+  (hausse, baisse, coupure) sont comptés, comme dans Loop. La basale programmée reste le point d'équilibre.
+- En mode PDM (pompe simulée), seuls les bolus faits ou déclarés par l'utilisateur sont comptés : les doses de la
+  pompe simulée ne sont jamais arrivées.
+- Les trois moteurs de prévision (sur mesure, Loop, oref) prennent en compte une dose négative (basale coupée).
+
 ## [1.1.0] : 2026-12-04
 
 **Expérimental, non certifié, sans garantie** : voir l'avertissement médical du [README](README.md).
