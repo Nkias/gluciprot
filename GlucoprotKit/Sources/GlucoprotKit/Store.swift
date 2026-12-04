@@ -69,6 +69,22 @@ final class Store {
     /// Nuits myAir (`SleepNights`), gardées ici pour l'historique : jamais retirées par une nouvelle lecture.
     var sleepNights: [MyAirNight] { didSet { save() } }
 
+    /// Bolus faits à part dans Loop (déclarés après un bolus au PDM, ou envoyés depuis l'écran Loop), relus à chaque
+    /// boucle (04/12/2026). Jamais enregistrés dans le fichier : la source reste Loop. Vide dans Gluciprote seule.
+    @ObservationIgnored var loopBoluses: [InsulinDelivery] = []
+
+    /// Repas pour TOUS les calculs d'insuline (prévisions, alertes, insuline active, analyses) : les repas saisis plus
+    /// les bolus faits à part dans Loop (`CorrectionBoluses.mealsWithLoopBoluses`). Vision complète, jamais
+    /// partielle : un pré-bolus de 15,5 U déclaré dans Loop le 04/12 était invisible pour Gluciprote.
+    /// `meals` reste ce qui a été saisi (historique, synchro, export).
+    var insulinMeals: [Meal] {
+        loopBoluses.isEmpty ? meals
+            : CorrectionBoluses.mealsWithLoopBoluses(meals: meals, deliveries: loopBoluses, links: LoopMealLog.links.byMeal)
+    }
+
+    /// Ce repas avec ses bolus faits à part dans Loop.
+    func insulinMeal(_ meal: Meal) -> Meal { insulinMeals.first { $0.id == meal.id } ?? meal }
+
     /// Date du fichier à notre dernière lecture ou écriture : plus récente, l'autre app l'a modifié.
     @ObservationIgnored var lastSync: Date?
     /// Vrai pendant une relecture du fichier : les affectations ne doivent pas le réécrire.

@@ -405,7 +405,7 @@ enum ForecastAIRequest {
         let settings = store.settings
         // Justesse des algorithmes depuis le début de la journée (erreur moyenne en mg/dL par horizon).
         let start = Calendar.current.startOfDay(for: now)
-        let samples = ForecastComparison.samples(readings: store.glucoseReadings, meals: store.meals, settings: settings,
+        let samples = ForecastComparison.samples(readings: store.glucoseReadings, meals: store.insulinMeals, settings: settings,
                                                  from: start, to: now) + LoopForecastLog.samples
         let stats = ForecastComparison.stats(samples, readings: store.glucoseReadings, from: start, to: now, now: now)
         var accuracy: [String: Any] = [:]
@@ -416,25 +416,38 @@ enum ForecastAIRequest {
             ]
         }
         data["justesse_des_algorithmes_aujourdhui"] = accuracy
-        if let custom = GlucoseForecast.make(readings: store.glucoseReadings, meals: store.meals, settings: settings, now: now,
+        if let custom = GlucoseForecast.make(readings: store.glucoseReadings, meals: store.insulinMeals, settings: settings, now: now,
                                              algorithm: .custom) {
             data["prevision_sur_mesure_3h"] = custom.points.enumerated().filter { $0.offset % 3 == 0 }.map {
                 ["heure": $0.element.date.formatted(date: .omitted, time: .shortened), "glycemie": ($0.element.value * 10).rounded() / 10]
             }
+        }
+        // Doses réelles de la pompe des 6 dernières heures, quelle que soit la période (04/12/2026) : bolus (dont ceux
+        // envoyés par Loop), basale coupée, baissée ou relevée, et insuline active de Loop. Sans elles, la prévision
+        // ignorait une coupure en cours ou un bolus fait à part.
+        var recentNote = ""
+        if let pump = PumpDoseCache.shared.current, pump.end.timeIntervalSince(now) > -15 * 60 {
+            let recent = DateInterval(start: now.addingTimeInterval(-6 * 3600), end: now)
+            var block = AnalysisBuilder.pumpDoses(pump.deliveries, interval: recent)
+            block.removeValue(forKey: "basale_delivree_par_jour")
+            if let iob = pump.insulinOnBoard { block["insuline_active_de_Loop_U"] = (iob * 100).rounded() / 100 }
+            data["doses_pompe_6_dernieres_heures"] = block
+            recentNote = " Pour la prévision, pars du bloc « doses_pompe_6_dernieres_heures » (doses réellement délivrées par la pompe, basale coupée ou relevée en cours comprise) et de l'insuline active de Loop."
         }
         let instructions = base.instructions + """
 
 
             En plus, à partir de ces données :
             1. Analyse complète de la journée : ce qui s'est bien passé, ce qui ne va pas (hypos, hypers, repas mal couverts), et pourquoi.
-            2. Prévision de la glycémie pour les 6 prochaines heures : une valeur toutes les 30 minutes, avec l'heure, et en une phrase les hypothèses retenues (repas à venir, insuline active).
+            2. Prévision de la glycémie pour les 6 prochaines heures : une valeur toutes les 30 minutes, avec l'heure, et en une phrase les hypothèses retenues (repas à venir, insuline active).\(recentNote)
             3. Justesse des algorithmes de prévision (bloc « justesse_des_algorithmes_aujourdhui ») : lequel a été le plus juste, et où chacun se trompe.
             4. Pistes pour améliorer l'algorithme Gluciprote : paramètre concerné, valeur actuelle si elle est connue, valeur proposée, raison. Ne propose jamais de modifier les sécurités (plafonds de dose, règles anti-hypo, nuit).
             Termine par un bloc « PRÉVISION 6 H » facile à recopier : une ligne par demi-heure, « HH:MM valeur ».
             """
         return AnalysisRequest(title: "Analyse et prévision à 6 h", instructions: instructions, rules: base.rules, data: data,
                                contents: base.contents + ["Justesse des algorithmes de prévision aujourd'hui",
-                                                          "Prévision Gluciprote actuelle"])
+                                                          "Prévision Gluciprote actuelle"]
+                                   + (recentNote.isEmpty ? [] : ["Doses réelles de la pompe des 6 dernières heures"]))
     }
 }
 

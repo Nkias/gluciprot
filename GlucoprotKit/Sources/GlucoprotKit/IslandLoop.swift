@@ -185,7 +185,7 @@ extension Glucoprot {
         }
         let reading = IslandLoop.Reading(glucoseText: glucoseText, arrow: arrow, delta: delta,
                                          heartRate: heartRate, insulinOnBoard: insulinOnBoard)
-        let facts = IslandLoop.facts(settings: store.settings, meals: store.meals, reading: reading,
+        let facts = IslandLoop.facts(settings: store.settings, meals: store.insulinMeals, reading: reading,
                                      burnedKcal: burned, now: now)
         return IslandLoop.bricks(settings: store.settings, facts: facts)
     }

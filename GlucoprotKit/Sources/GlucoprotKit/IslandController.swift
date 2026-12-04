@@ -283,7 +283,7 @@ final class IslandController {
         var state = await caloriesState(store: store, now: now)
         // Avec suivi du diabète, la variation sert de repli au pouls.
         let glucose = store.settings.tracksGlucose
-            ? IslandContent.make(form: .normal, readings: store.glucoseReadings, settings: store.settings, meals: store.meals,
+            ? IslandContent.make(form: .normal, readings: store.glucoseReadings, settings: store.settings, meals: store.insulinMeals,
                                  heartRate: nil, activeKcal: nil, insulinOnBoard: nil, now: now)
             : nil
         // Pouls et insuline active lus seulement si l'îlot les montre.
@@ -340,7 +340,7 @@ final class IslandController {
 
     /// Même estimation que l'écran Repas sans Loop : bolus des repas, repas supprimés compris.
     private func insulinOnBoard(store: Store, now: Date) -> Double? {
-        BolusCalculator.activeInsulin(loop: nil, pumpConfigured: false, meals: store.meals,
+        BolusCalculator.activeInsulin(loop: nil, pumpConfigured: false, meals: store.insulinMeals,
                                       deletedMeals: LoopMealLog.deletedMealsByID, at: now,
                                       settings: store.settings)
     }
@@ -388,7 +388,7 @@ final class IslandController {
         let heartRate = await health.latestHeartRate()
         let kcal = await HealthActivity().day(now).activeKcal
         let insulin = insulinOnBoard(store: store, now: now)
-        var state = IslandContent.make(form: form, readings: store.glucoseReadings, settings: settings, meals: store.meals,
+        var state = IslandContent.make(form: form, readings: store.glucoseReadings, settings: settings, meals: store.insulinMeals,
                                        heartRate: heartRate, activeKcal: kcal > 0 ? kcal : nil,
                                        insulinOnBoard: insulin, now: now)
         let calories = layout.needs(.burned) || layout.needs(.eaten) ? await caloriesState(store: store, now: now) : nil

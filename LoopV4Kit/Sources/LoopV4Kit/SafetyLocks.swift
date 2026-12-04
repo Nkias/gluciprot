@@ -170,3 +170,43 @@ extension LiveLocks {
         return input
     }
 }
+
+// MARK: - Verrous en clair, avec leurs valeurs (01/12/2026)
+
+public extension SafetyLocks {
+    /// Verrous qu'on peut passer pour une dose de REPAS acceptée explicitement (décision de Caroline du 01/12/2026).
+    /// Jamais : pompe incertaine (V7, une dose est peut-être déjà partie), nuit (V9), ni bolus en cours (vérifié à part).
+    static let overridableForMeals: Set<SafetyLock> = [.lowGlucose, .lowPrediction, .falling, .highIOB, .staleGlucose,
+                                                       .unreliableSensor, .activity, .alcohol]
+
+    /// « insuline active 9 U (limite 8 U) ; glycémie prévue 82 à 20:30 (seuil 90) ».
+    static func describe(_ locks: [SafetyLock], input: GhostInput, timeZone: TimeZone = .current) -> String {
+        let n: (Double) -> String = { LoopActions.number($0) }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "fr_FR")
+        f.timeZone = timeZone
+        f.dateFormat = "HH:mm"
+        let now = input.date
+        let last = input.glucose.filter { $0.date <= now }.max { $0.date < $1.date }
+        return locks.map { lock -> String in
+            switch lock {
+            case .lowGlucose:
+                return "glycémie \(last.map { n($0.mgdl.rounded()) } ?? "?") (seuil \(n(lowGlucoseLimit)))"
+            case .lowPrediction:
+                let low = input.predicted.filter { $0.date >= now && $0.date <= now.addingTimeInterval(3 * 3600) }
+                    .min { $0.mgdl < $1.mgdl }
+                return "glycémie prévue " + (low.map { "\(n($0.mgdl.rounded())) à \(f.string(from: $0.date))" } ?? "basse")
+                    + " (seuil \(n(lowPredictionLimit)))"
+            case .falling:
+                let slope = glucoseSlope(input.glucose, over: 15, at: now)
+                return "glycémie en baisse " + (slope.map { "de \(n((abs($0) * 10).rounded() / 10)) mg/dL par minute" } ?? "rapide")
+            case .highIOB:
+                return "insuline active \(n((input.insulinOnBoard * 10).rounded() / 10)) U (limite \(n(highIOBLimit)) U)"
+            case .staleGlucose:
+                return "dernière mesure il y a " + (last.map { "\(Int(now.timeIntervalSince($0.date) / 60)) min" } ?? "longtemps")
+            default:
+                return lock.label
+            }
+        }.joined(separator: " ; ")
+    }
+}

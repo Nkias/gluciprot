@@ -263,6 +263,33 @@ public struct InsulinLogRow: Equatable, Sendable, Identifiable {
         case bolus, basal
     }
 
+    /// Ce qui est vraiment arrivé (01/12/2026), affiché à droite de la ligne.
+    public enum Delivery: String, Sendable {
+        /// ✅ Délivrée par la pompe.
+        case injected
+        /// ✅ Basale (temporaire, coupure, programmée) mise en place par la pompe : rien n'est « injecté » à 0 U/h (04/12/2026).
+        case applied
+        /// 🖊 Faite au stylo ou au PDM, notée dans Loop.
+        case declared
+        /// ⚠️ La pompe n'a pas confirmé : peut-être injectée.
+        case uncertain
+        /// ❌ Rien n'est parti (proposition, refus, expiration, retenue, correction calculée, simulation).
+        case notSent
+        /// Décision sans dose propre (validation, arrêt de repas) : la dose envoyée a sa propre ligne.
+        case none
+
+        public var label: String? {
+            switch self {
+            case .injected: return "✅ Injecté"
+            case .applied: return "✅ Appliqué"
+            case .declared: return "🖊 Déclaré"
+            case .uncertain: return "⚠️ Peut-être injecté"
+            case .notSent: return "❌ Pas envoyé"
+            case .none: return nil
+            }
+        }
+    }
+
     public var id: String
     public var date: Date
     public var category: Category
@@ -282,6 +309,7 @@ public struct InsulinLogRow: Equatable, Sendable, Identifiable {
     /// simulateur de pompe, et toujours dans Loop. Identifiant de la dose (`InsulinLogEntry.id`), seule prise pour
     /// une suppression ; nil pour tout le reste, dont les bolus délivrés par la vraie pompe.
     public var removableBolusID: String? = nil
+    public var delivery: Delivery = .none
 
     /// Durée pendant laquelle un bolus noté par erreur peut être supprimé : celle sur laquelle le journal repère une
     /// dose effacée dans Loop (fenêtre de 20 h de `GhostConnector.updateInsulinLog`), pour que la ligne soit marquée.
@@ -303,16 +331,33 @@ public struct InsulinLogRow: Equatable, Sendable, Identifiable {
                           detail: e.removedFromLoop.map { "Effacée dans Loop le " + LoopActionsDate.dayTime($0, timeZone) } ?? "",
                           isRealDose: true,
                           removableBolusID: e.kind == .bolus && e.removedFromLoop == nil
-                              && (e.declared || e.simulator == true) ? e.id : nil)
+                              && (e.declared || e.simulator == true) ? e.id : nil,
+                          delivery: e.declared ? .declared : (e.injected ? (e.kind == .bolus ? .injected : .applied) : .notSent))
         }
         let loopActions = actions.map { a in
             InsulinLogRow(id: "action-" + a.id.uuidString, date: a.date,
                           category: [.basalProposed, .basalApplied, .basalCancelled].contains(a.kind) ? .basal : .bolus,
                           origin: a.simulated ? "Simulation" : origin(of: a.kind), summary: a.summary, units: a.units,
                           rate: a.rate, durationMinutes: a.duration.map { Int(($0 / 60).rounded()) },
-                          glucose: a.glucose, mode: a.mode, simulated: a.simulated, detail: a.reason, isRealDose: false)
+                          glucose: a.glucose, mode: a.mode, simulated: a.simulated, detail: a.reason, isRealDose: false,
+                          delivery: a.simulated ? .notSent : delivery(of: a.kind))
         }
         return (doses + loopActions).sorted { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
+    }
+
+    /// Une action de la boucle a-t-elle fait partir de l'insuline ? (la dose partie a, elle, sa propre ligne)
+    static func delivery(of kind: LoopAction.Kind) -> Delivery {
+        switch kind {
+        case .bolusRefused, .bolusExpired, .bolusWithdrawn, .bolusFailed, .blocked, .mealProposed, .validationNeeded,
+             .basalProposed, .mealReduced:
+            return .notSent
+        case .correction:
+            return AutomaticBolus.allowed ? .none : .notSent
+        case .bolusUncertain:
+            return .uncertain
+        case .bolusValidated, .basalApplied, .basalCancelled, .mealStopped, .mealDose, .preBolus:
+            return .none
+        }
     }
 
     /// Qui est à l'origine d'une action de la boucle.

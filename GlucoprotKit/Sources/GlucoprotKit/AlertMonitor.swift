@@ -49,28 +49,32 @@ final class AlertMonitor {
         lastCheck = .now
         // Prévision réelle de Loop, notée pour la comparaison (Autre › Prévision) ; rien sans Loop.
         LoopForecastLog.record()
-        let forecast = GlucoseForecast.make(readings: store.glucoseReadings, meals: store.meals, settings: settings)
-        let recentMeal = store.meals
-            .filter { $0.date <= .now && $0.date > Date.now.addingTimeInterval(-6 * 3600) && ($0.carbs >= 5 || $0.bolus > 0) }
+        // Bolus faits à part dans Loop comptés (04/12/2026) : sans eux, un pré-bolus de 15,5 U déclaré dans Loop était
+        // ignoré et la prévision annonçait 369 mg/dL pour un dîner bien couvert.
+        let meals = store.insulinMeals
+        let forecast = GlucoseForecast.make(readings: store.glucoseReadings, meals: meals, settings: settings)
+        // Repas récent : un vrai repas (une dose seule n'en est pas un), avec ses bolus faits à part.
+        let recentMeal = meals
+            .filter { $0.date <= .now && $0.date > Date.now.addingTimeInterval(-6 * 3600) && !$0.items.isEmpty && ($0.carbs >= 5 || $0.bolus > 0) }
             .max { $0.date < $1.date }
         let recentAnalysis = recentMeal.flatMap {
-            MealAnalysis.make(for: $0, meals: store.meals, readings: store.glucoseReadings, settings: settings)
+            MealAnalysis.make(for: $0, meals: meals, readings: store.glucoseReadings, settings: settings)
         }
         var alerts = (forecast?.alerts ?? []).map { alert in
             var alert = alert
             alert.mealID = recentMeal?.id
             alert.causes = alert.isLow
-                ? ForecastAlert.lowCauses(meals: store.meals, readings: store.glucoseReadings, settings: settings)
+                ? ForecastAlert.lowCauses(meals: meals, readings: store.glucoseReadings, settings: settings)
                 : ForecastAlert.highCauses(meal: recentMeal, analysis: recentAnalysis, trend: forecast?.trend, settings: settings)
             return alert
         }
-        if var pump = ForecastAlert.pumpFailure(readings: store.glucoseReadings, meals: store.meals, settings: settings) {
+        if var pump = ForecastAlert.pumpFailure(readings: store.glucoseReadings, meals: meals, settings: settings) {
             pump.mealID = recentMeal?.id
             // Plus grave qu'une hyper : elle passe devant.
             alerts.removeAll { $0.kind == .hyper || $0.kind == .fastRise }
             alerts.insert(pump, at: 0)
         }
-        pinned += checkWatchedMeals(store: store)
+        pinned += checkWatchedMeals(store: store, meals: meals)
         // Alerte après repas dépassée (glycémie revenue dans la plage, ou plus de 3 h) : retirée.
         pinned = pinned.filter { $0.isStillRelevant(readings: store.glucoseReadings, settings: settings, now: .now) }
         alerts += pinned.filter { pin in !alerts.contains { $0.kind == pin.kind } }
@@ -147,15 +151,15 @@ final class AlertMonitor {
 
     /// Repas arrivés à leur contrôle : alerte si la glycémie est au-dessus de la plage.
     /// Sans mesure récente du capteur, le contrôle attend la suivante (3 h au plus).
-    private func checkWatchedMeals(store: Store) -> [ForecastAlert] {
+    private func checkWatchedMeals(store: Store, meals: [Meal]) -> [ForecastAlert] {
         let settings = store.settings
         var remaining: [Watch] = []
         var alerts: [ForecastAlert] = []
         for watch in watches {
             guard Date.now >= watch.checkAt else { remaining.append(watch); continue }
             guard Date.now < watch.checkAt.addingTimeInterval(3 * 3600),
-                  let meal = store.meals.first(where: { $0.id == watch.mealID }) else { continue }
-            guard let analysis = MealAnalysis.make(for: meal, meals: store.meals, readings: store.glucoseReadings, settings: settings),
+                  let meal = meals.first(where: { $0.id == watch.mealID }) else { continue }
+            guard let analysis = MealAnalysis.make(for: meal, meals: meals, readings: store.glucoseReadings, settings: settings),
                   let last = analysis.real.last, Date.now.timeIntervalSince(last.date) < 20 * 60 else {
                 remaining.append(watch)
                 continue
@@ -164,6 +168,9 @@ final class AlertMonitor {
             let expected = analysis.expected.min { abs($0.date.timeIntervalSince(last.date)) < abs($1.date.timeIntervalSince(last.date)) }
             let time = meal.date.formatted(date: .omitted, time: .shortened)
             let trend = GlucoseModel.trend(store.glucoseReadings.filter(\.source.isSensor).sorted { $0.date < $1.date }, unit: settings.glucoseUnit)
+            // Sous la prévision et sans monter (04/12/2026, 189 mg/dL pour 369 prévus) : la descente est en cours, pas
+            // d'alerte « Trop haut » ni de cause « pas assez d'insuline ».
+            if let expected, last.value < expected.value * 0.85, (trend ?? 0) <= 0 { continue }
             alerts.append(ForecastAlert(
                 kind: .aboveExpected,
                 title: "Trop haut après le repas de \(time)",

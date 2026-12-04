@@ -69,6 +69,15 @@ struct SettingsView: View {
                     }
                 }
 
+                // Même réglage que la ligne « Alertes » du menu ☰ et que le bouton des réglages de Loop (AlertsMuteStore).
+                if let loop, !loop.alertsMuteChoices.isEmpty {
+                    Section {
+                        AlertsMuteSettingsSection(loop: loop)
+                    } footer: {
+                        Text("Le même interrupteur que « Alertes » dans le menu ☰ : coupées ici, elles le sont partout. Les alertes d'hypo sonnent toujours.")
+                    }
+                }
+
                 Section("Mon profil") {
                     SettingsLink(title: "Taille, poids et calories", symbol: "figure", color: Theme.kcal, soft: Theme.kcalSoft,
                                  value: profileValue) {
@@ -1479,4 +1488,39 @@ struct MealHoursSection: View {
             }
         }
     }
+}
+
+/// Bouton « Alertes » (04/12/2026) : le même que dans les réglages de Loop, en tête de la section RÉGLAGES du menu ☰.
+struct AlertsMuteSettingsSection: View {
+    let loop: GlucoprotLoopBridge
+    @State private var status: String?
+    @State private var choosing = false
+    private let timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        Group {
+            Toggle(isOn: Binding(get: { status == nil }, set: { on in
+                if on { loop.unmuteAlerts(); refresh() } else { choosing = true }
+            })) {
+                SettingsRow(title: "Alertes", symbol: status == nil ? "bell" : "bell.slash",
+                            color: status == nil ? Theme.warning : Theme.danger,
+                            soft: status == nil ? Theme.warningSoft : Theme.dangerSoft, value: "")
+            }
+            if let status {
+                Text(status).font(.callout.weight(.semibold)).foregroundStyle(Theme.danger)
+            }
+        }
+        .confirmationDialog("Couper les alertes", isPresented: $choosing, titleVisibility: .visible) {
+            ForEach(loop.alertsMuteChoices, id: \.id) { choice in
+                Button(choice.label) { loop.muteAlerts(choice: choice.id); refresh() }
+            }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("Plus aucune alerte ne sonnera (pompe, capteur, Loop, repas), sauf celles d'hypo : glycémie basse, basse prévue, chute rapide. Elles reviennent seules à la fin de la durée choisie.")
+        }
+        .onAppear(perform: refresh)
+        .onReceive(timer) { _ in refresh() }
+    }
+
+    private func refresh() { status = loop.alertsMuteStatus }
 }

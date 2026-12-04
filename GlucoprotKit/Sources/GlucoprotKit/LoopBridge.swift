@@ -68,8 +68,10 @@ public protocol GlucoprotLoopBridge: LoopMealCorrecting {
     /// prérempli. Loop affiche sa propre recommandation et envoie la dose à la pompe après confirmation.
     /// `completion` reçoit nil si l'écran a été fermé sans rien enregistrer, sinon le bolus
     /// demandé à la pompe (0 si les glucides ont été enregistrés sans bolus), et l'identifiant de
-    /// l'entrée de glucides créée dans Loop (`LoopCarbEntry.id`, nil si inconnu).
-    func presentBolus(carbs: Double, bolus: Double, date: Date, foodType: String,
+    /// l'entrée de glucides créée dans Loop (`LoopCarbEntry.id`, nil si inconnu). `detail` : le calcul en clair
+    /// (« repas 5,16 U + correction 1,6 U − insuline active 1,61 U = 5,1 U »), montré quand Loop a déjà envoyé une
+    /// partie du repas (04/12/2026).
+    func presentBolus(carbs: Double, bolus: Double, date: Date, foodType: String, detail: String?,
                       completion: @escaping @MainActor (_ bolus: Double?, _ carbEntryID: UUID?) -> Void)
 
     /// Ouvre l'écran de bolus de Loop sans glucides (bolus de correction), exactement celui du bouton bolus
@@ -93,6 +95,25 @@ public protocol GlucoprotLoopBridge: LoopMealCorrecting {
 
     /// Lance le repas automatique. Loop revérifie tout ; s'il ne peut pas démarrer, il propose la dose à valider.
     func startAutomaticMeal(units: Double, carbs: Double, moment: String, mealTime: Date, reason: String)
+
+    /// Unités déjà envoyées par Loop pour un repas automatique récent (01/12/2026), nil : aucun.
+    var recentAutomaticMealUnits: Double? { get }
+
+    /// « Envoyer le reste » d'un repas automatique (04/12/2026) : fenêtre de Loop (taille du repas ou glucides
+    /// estimés, dose calculée, Face ID).
+    func presentAutoMealRemainder()
+
+    /// Repas finalement plus petit que ce que Loop a envoyé (04/12/2026), « Couper la basale » choisi : Loop met la
+    /// basale à 0 le temps de retirer `units` (30 min à 2 h). Renvoie le message à afficher.
+    func suspendBasalForExcess(units: Double) async -> String
+
+    /// Bouton « Alertes » de Loop (04/12/2026), repris dans Configuration : tout coupé sauf l'hypo. `alertsMuteStatus` :
+    /// nil si les alertes sont actives, sinon « Coupées jusqu'à 23:00 ». `alertsMuteChoices` : (id, libellé) des
+    /// durées ; vide quand Loop ne gère pas le bouton.
+    var alertsMuteStatus: String? { get }
+    var alertsMuteChoices: [(id: String, label: String)] { get }
+    func muteAlerts(choice: String)
+    func unmuteAlerts()
 
     /// Sécurité levée : sans pompe, Loop calcule quand même sa prévision, en supposant délivrée
     /// la basale de ses Réglages thérapeutiques. Désactivé par défaut.
@@ -474,7 +495,8 @@ public final class Glucoprot {
 
     /// Menu ☰ de Loop (thèmes, écrans Gluciprote et écrans de Loop), présenté en plein écran sur fond transparent.
     public func menuView(onSelect: @escaping (MenuScreen) -> Void, onClose: @escaping () -> Void) -> AnyView {
-        AnyView(SideMenu(sections: AppNavigation.menuSections(inLoop: true, showsLoop: showsLoop), onSelect: onSelect, onClose: onClose)
+        AnyView(SideMenu(sections: AppNavigation.menuSections(inLoop: true, showsLoop: showsLoop), onSelect: onSelect, onClose: onClose,
+                         alerts: bridge)
             .fontDesign(.rounded)
             .tint(Theme.accent))
     }
@@ -573,6 +595,10 @@ public final class Glucoprot {
         let since = Calendar.current.date(byAdding: .day, value: -2, to: .now) ?? .now
         let samples = await bridge.glucoseSamples(since: since)
         store.mergeSensorReadings(samples.map { GlucoseReading(date: $0.date, mgdl: $0.mgdl, source: .loop) })
+        // Bolus des dernières 24 h vus par Loop : toutes les prévisions et alertes de Gluciprote les comptent.
+        let dayAgo = Calendar.current.date(byAdding: .day, value: -1, to: .now) ?? .now
+        store.loopBoluses = await bridge.insulinDeliveries(start: dayAgo, end: .now)
+            .filter { $0.kind == .bolus }
         await libre.sync(into: store)
         await MyAirService.shared.sync(into: store)
     }
@@ -796,4 +822,15 @@ public extension GlucoprotLoopBridge {
     func startAutomaticMeal(units: Double, carbs: Double, moment: String, mealTime: Date, reason: String) {
         proposeMealBolus(units: units, reason: reason, mealTime: mealTime)
     }
+
+    var recentAutomaticMealUnits: Double? { nil }
+
+    func presentAutoMealRemainder() {}
+
+    func suspendBasalForExcess(units: Double) async -> String { "Pas de pompe pilotée par Loop : rien n'a été coupé." }
+
+    var alertsMuteStatus: String? { nil }
+    var alertsMuteChoices: [(id: String, label: String)] { [] }
+    func muteAlerts(choice: String) {}
+    func unmuteAlerts() {}
 }

@@ -69,7 +69,7 @@ struct DraftBolusSection: View {
         let settings = store.settings
         let reading = BolusPreview.freshReading(store: store.glucoseReadings, libre: libre.current?.reading, now: now)
         let preview = BolusPreview.make(carbs: carbs, reading: reading, settings: settings,
-                                        insulinOnBoard: insulinOnBoard, meals: store.meals, now: now)
+                                        insulinOnBoard: insulinOnBoard, meals: store.insulinMeals, now: now)
         Section {
             switch preview {
             case .noRecentGlucose:
@@ -116,9 +116,9 @@ struct DraftBolusSection: View {
     }
 
     private func timing(glucose: Double, bolus: Double) -> BolusTiming? {
-        let forecast = GlucoseForecast.make(readings: store.glucoseReadings, meals: store.meals, settings: store.settings)
+        let forecast = GlucoseForecast.make(readings: store.glucoseReadings, meals: store.insulinMeals, settings: store.settings)
         return BolusTiming.make(glucose: glucose, trend: forecast?.trend, unexplained: forecast?.unexplainedTrend ?? 0,
-                                meals: store.meals, carbs: carbs, bolus: bolus, settings: store.settings)
+                                meals: store.insulinMeals, carbs: carbs, bolus: bolus, settings: store.settings)
     }
 }
 

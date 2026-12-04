@@ -189,6 +189,8 @@ private struct DaySummary: View {
     @State private var dayHealth = DayHealth()
     /// Bolus faits dans Loop ce jour-là sans repas de Gluciprote (`CorrectionBoluses`).
     @State private var loopOnlyBoluses: [InsulinDelivery] = []
+    /// Bolus faits à part, rattachés à un repas enregistré à 0 U (35 min), par repas.
+    @State private var attachedBoluses: [UUID: [InsulinDelivery]] = [:]
     /// Bolus de correction faits dans Loop : ajoutés à l'insuline du jour (les repas n'en comptent que leur bolus).
     private var correctionUnits: Double { CorrectionBoluses.totalUnits(loopOnlyBoluses) }
 
@@ -233,6 +235,7 @@ private struct DaySummary: View {
                                active: scenePhase == .active)) {
             guard let loop, settings.tracksGlucose else {
                 loopOnlyBoluses = []
+                attachedBoluses = [:]
                 return
             }
             // Première fois que Gluciprote pilote la vraie pompe : date notée pour le rapport (avant / après).
@@ -242,9 +245,12 @@ private struct DaySummary: View {
             let start = Calendar.current.startOfDay(for: day)
             let end = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start
             let deliveries = await loop.insulinDeliveries(start: start, end: end)
-            loopOnlyBoluses = CorrectionBoluses.unmatched(deliveries: deliveries, meals: store.meals,
-                                                          links: LoopMealLog.links.byMeal)
-                .filter { $0.start >= start && $0.start < end }
+            let links = LoopMealLog.links.byMeal
+            let attached = CorrectionBoluses.attached(deliveries: deliveries, meals: store.meals, links: links)
+            let attachedIDs = Set(attached.values.flatMap { $0 }.map(\.id))
+            attachedBoluses = attached
+            loopOnlyBoluses = CorrectionBoluses.unmatched(deliveries: deliveries, meals: store.meals, links: links)
+                .filter { $0.start >= start && $0.start < end && !attachedIDs.contains($0.id) }
         }
 
         if settings.tracksCholesterol {
@@ -416,7 +422,7 @@ private struct DaySummary: View {
                             Button {
                                 editingMeal = meal
                             } label: {
-                                MealRow(meal: meal, readings: dayReadings)
+                                MealRow(meal: meal, readings: dayReadings, attached: attachedBoluses[meal.id] ?? [])
                             }
                             .buttonStyle(.borderless)
                             .foregroundStyle(.primary)
@@ -558,6 +564,15 @@ private struct MealRow: View {
     let meal: Meal
     /// Mesures autour du jour du repas (`MealGlucose.readings(around:in:)`).
     let readings: [GlucoseReading]
+    /// Bolus faits à part dans Loop, rattachés à ce repas enregistré à 0 U.
+    var attached: [InsulinDelivery] = []
+
+    /// Le repas avec ses bolus rattachés, pour la ligne glycémie / glucides / bolus.
+    private var shownMeal: Meal {
+        var copy = meal
+        if meal.bolus <= 0 { copy.bolus = CorrectionBoluses.totalUnits(attached) }
+        return copy
+    }
 
     var body: some View {
         let settings = store.settings
@@ -575,7 +590,14 @@ private struct MealRow: View {
                 }
                 // Glycémie, glucides et bolus côte à côte, puis la glycémie 2 h après (demande du 18/11/2026).
                 if settings.tracksGlucose {
-                    MealCorrelationLine(meal: meal, readings: readings, settings: settings)
+                    MealCorrelationLine(meal: shownMeal, readings: readings, settings: settings)
+                    if meal.bolus <= 0, !attached.isEmpty {
+                        Text("Bolus fait à part dans Loop, rattaché : " + attached.map {
+                            "\($0.units.fr(2)) U à \($0.start.formatted(date: .omitted, time: .shortened))"
+                        }.joined(separator: ", "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 // Ce qui a été mangé, avec les quantités.
                 ForEach(meal.items) { item in

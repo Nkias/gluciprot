@@ -21,14 +21,14 @@ extension Glucoprot {
         guard !habits.isEmpty else { return }
         let iob = await ActiveInsulin.current(store: store, loop: bridge)
         let reading = BolusPreview.freshReading(store: store.glucoseReadings, libre: libre.current?.reading, now: now)
-        let forecast = GlucoseForecast.make(readings: store.glucoseReadings, meals: store.meals, settings: settings)
+        let forecast = GlucoseForecast.make(readings: store.glucoseReadings, meals: store.insulinMeals, settings: settings)
         let drafts = store.todayDrafts(now: now).filter { !$0.entries.isEmpty }
         for habit in habits {
             let draft = drafts.first { $0.moment == habit.mealMoment }
                 .map { PreBolusPlanner.Draft(id: $0.id, carbs: store.carbs(of: $0.entries)) }
             guard let alert = PreBolusPlanner.evaluate(
                 habit: habit, now: now, settings: settings, reading: reading, trend: forecast?.trend,
-                unexplained: forecast?.unexplainedTrend ?? 0, meals: store.meals, insulinOnBoard: iob, draft: draft,
+                unexplained: forecast?.unexplainedTrend ?? 0, meals: store.insulinMeals, insulinOnBoard: iob, draft: draft,
                 alreadySent: PreBolusLog.wasSent(habit.mealMoment, on: now)) else { continue }
             PreBolusLog.markSent(habit.mealMoment, on: now)
             await post(alert, now: now)
@@ -218,7 +218,7 @@ extension Glucoprot {
         }
         defer { store.releaseDraft(draftID) }
         let iob = await ActiveInsulin.current(store: store, loop: bridge)
-        let carbsOnBoard = GlucoseModel.carbsOnBoard(meals: store.meals, at: now)
+        let carbsOnBoard = GlucoseModel.carbsOnBoard(meals: store.insulinMeals, at: now)
         let added = await bridge.addCarbs(carbs, date: now, foodType: draft.moment.emoji)
         guard added.saved else {
             await notifyNotRecorded("Loop n'a pas pu noter les glucides : ouvre Gluciprote pour enregistrer ton repas.")

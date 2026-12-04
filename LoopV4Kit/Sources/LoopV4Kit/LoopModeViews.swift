@@ -285,7 +285,7 @@ public struct LoopModeSettingsView: View {
     }
 
     /// Coupure de basale commandée à la pompe par Loop, pas encore reprise : le passage au PDM attend la reprise.
-    private var pumpCutInProgress: Bool { BasalCutStore().current?.kind == .pumpCommand }
+    private var pumpCutInProgress: Bool { BasalCutStore().current?.kind.commandsPump == true }
 
     public var body: some View {
         List {

@@ -21,9 +21,39 @@ public enum DeclaredBolusRemoval: Equatable, Sendable {
 @MainActor
 public final class InsulinLogViewModel: ObservableObject {
     @Published public private(set) var rows: [InsulinLogRow] = []
+    /// Totaux injectés par jour (01/12/2026) : début du jour → ligne d'en-tête.
+    @Published public private(set) var dayTotals: [Date: String] = [:]
+    /// Basale programmée à une heure donnée, branchée par Loop (nil : totaux de basale non calculés).
+    nonisolated(unsafe) public static var scheduledBasalRate: ((Date) -> Double?)?
     @Published public private(set) var exportedThrough: Date?
     private let log: InsulinLog
     private let actions: LoopActionLog
+
+    /// « Injecté : bolus 23,9 U (dont Loop 10 U), basale 9,2 U » pour chaque jour ; la basale sur 14 jours au plus.
+    static func totals(entries: [InsulinLogEntry], now: Date) -> [Date: String] {
+        let calendar = Calendar.current
+        let days = Set(entries.map { calendar.startOfDay(for: $0.date) })
+        var result: [Date: String] = [:]
+        let n: (Double) -> String = { LoopActions.number($0) }
+        for day in days {
+            let end = day.addingTimeInterval(24 * 3600)
+            let ofDay = entries.filter { ($0.end ?? $0.date) > day && $0.date < end }
+            var basal: Double?
+            if let rate = scheduledBasalRate, now.timeIntervalSince(day) < 14 * 24 * 3600 {
+                basal = DayReportBuilder.build(dayStart: day, now: min(now, end), timeZone: .current, entries: ofDay,
+                                               scheduledRate: rate, glucose: []).basalDelivered
+            }
+            let report = DayReportBuilder.build(dayStart: day, now: min(now, end), timeZone: .current,
+                                                entries: ofDay.filter { $0.kind == .bolus }, scheduledRate: { _ in nil },
+                                                glucose: [])
+            let bolus = report.userBolusUnits + report.appBolusUnits
+            var text = "Injecté : bolus \(n(bolus)) U"
+            if report.appBolusUnits > 0 { text += " (dont Loop \(n(report.appBolusUnits)) U)" }
+            if let basal { text += ", basale \(n(basal)) U" }
+            result[day] = text
+        }
+        return result
+    }
 
     nonisolated public init(log: InsulinLog = .shared, actions: LoopActionLog = .shared) {
         self.log = log
@@ -69,7 +99,9 @@ public final class InsulinLogViewModel: ObservableObject {
     }
 
     public func reload() {
-        rows = InsulinLogRow.make(entries: log.entries, actions: actions.all)
+        let entries = log.entries
+        rows = InsulinLogRow.make(entries: entries, actions: actions.all)
+        dayTotals = Self.totals(entries: entries, now: Date())
         exportedThrough = log.exportedThrough
     }
 
@@ -104,12 +136,12 @@ public final class InsulinLogViewModel: ObservableObject {
 @MainActor
 public struct InsulinLogView: View {
     enum Filter: String, CaseIterable, Identifiable {
-        case all = "Tout", bolus = "Bolus", basal = "Basale"
+        case injected = "Injecté", all = "Tout", bolus = "Bolus", basal = "Basale"
         var id: String { rawValue }
     }
 
     @StateObject private var model: InsulinLogViewModel
-    @State private var filter = Filter.all
+    @State private var filter = Filter.injected
     @State private var export: ExportItem?
     @State private var purgeDate = Date()
     @State private var confirmPurge = false
@@ -137,6 +169,7 @@ public struct InsulinLogView: View {
 
     private var filteredRows: [InsulinLogRow] {
         switch filter {
+        case .injected: return model.rows.filter { [.injected, .applied, .declared, .uncertain].contains($0.delivery) }
         case .all: return model.rows
         case .bolus: return model.rows.filter { $0.category == .bolus }
         case .basal: return model.rows.filter { $0.category == .basal }
@@ -158,13 +191,16 @@ public struct InsulinLogView: View {
                 }
                 .pickerStyle(.segmented)
             } footer: {
-                Text("Déclaré : fait au PDM ou au stylo et noté dans Loop. Simulation : rien n'a été injecté. Un bolus déclaré ou simulé se supprime en le balayant vers la gauche, pendant 20 h ; jamais un bolus délivré par la pompe.")
+                Text("✅ Injecté : délivré par la pompe. 🖊 Déclaré : fait au PDM ou au stylo et noté dans Loop. ❌ Pas envoyé : rien n'est parti. « Injecté » ne montre que l'insuline réellement donnée ; « Tout » montre aussi les décisions de la boucle. Un bolus déclaré ou simulé se supprime en le balayant vers la gauche, pendant 20 h ; jamais un bolus délivré par la pompe.")
+            }
+            if let report = DayReportStore.shared.latest {
+                DayReportSection(report: report)
             }
             if days.isEmpty {
                 Section { Text("Rien de noté pour l'instant.").foregroundStyle(.secondary) }
             }
             ForEach(days, id: \.day) { day in
-                Section(day.day.formatted(.dateTime.weekday(.wide).day().month(.wide).year())) {
+                Section {
                     ForEach(day.rows) { row in
                         InsulinLogRowView(row: row)
                             // Balayage vers la gauche : Face ID demandé aussitôt, il tient lieu de confirmation.
@@ -175,6 +211,13 @@ public struct InsulinLogView: View {
                                     }
                                 }
                             }
+                    }
+                } header: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(day.day.formatted(.dateTime.weekday(.wide).day().month(.wide).year()))
+                        if let total = model.dayTotals[day.day] {
+                            Text(total).font(.caption.weight(.semibold)).foregroundStyle(.green).textCase(nil)
+                        }
                     }
                 }
             }
@@ -254,6 +297,16 @@ public struct InsulinLogView: View {
 struct InsulinLogRowView: View {
     let row: InsulinLogRow
 
+    private var deliveryColor: Color {
+        switch row.delivery {
+        case .injected, .applied: return .green
+        case .declared: return .primary
+        case .uncertain: return .orange
+        case .notSent: return .red
+        case .none: return .secondary
+        }
+    }
+
     private var tint: Color {
         if row.simulated { return .gray }
         if row.isRealDose { return row.category == .bolus ? .orange : .blue }
@@ -272,9 +325,17 @@ struct InsulinLogRowView: View {
                     Text(row.summary)
                         .font(.subheadline.weight(row.isRealDose ? .semibold : .regular))
                 }
-                Text(row.origin)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(tint)
+                HStack(spacing: 6) {
+                    Text(row.origin)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(tint)
+                    Spacer(minLength: 4)
+                    if let label = row.delivery.label {
+                        Text(label)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(deliveryColor)
+                    }
+                }
                 if !row.detail.isEmpty {
                     Text(row.detail)
                         .font(.caption)

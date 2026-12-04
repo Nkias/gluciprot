@@ -273,7 +273,7 @@ final class LoopModeTests: XCTestCase {
                 XCTAssertEqual(b.badge, "Simulation")
                 XCTAssertTrue(b.lines.contains(simulated ? LoopModeBanner.pumpSimulatedLine : LoopModeBanner.simulationLine))
                 XCTAssertEqual(b.lines.contains(LoopModeBanner.simulationLine), !simulated, "une seule ligne de simulation")
-                XCTAssertEqual(b.cutButton, "Couper la basale")
+                XCTAssertEqual(b.cutButton, simulated ? "Couper la basale" : "Suspendre la basale")
             }
         }
         // Vraie pompe pilotée par Loop, algorithme d'origine : plus de « Simulation », lignes du pilotage réel.
@@ -295,6 +295,31 @@ final class LoopModeTests: XCTestCase {
                                         now: at(10, 31), timeZone: paris)
         XCTAssertEqual(after.cutButton, "Couper la basale")
         XCTAssertFalse(after.lines.contains { $0.hasPrefix("Basale coupée") })
+    }
+
+    /// 04/12/2026 : « Suspendre la basale » (basale à 0 maintenue par Loop), et vraie suspension de la pompe dite.
+    func testZeroTempBasalCutAndRealSuspension() {
+        let cut = BasalCut(start: at(10, 0), duration: .minutes30, mode: .closed, kind: .zeroTempBasal, pumpSimulated: false)
+        XCTAssertFalse(cut.isDeclared)
+        XCTAssertEqual(cut.statusText(now: at(10, 10), timeZone: paris), "Basale suspendue (à 0) · encore 20 min (jusqu'à 10:30)")
+        XCTAssertEqual(BasalCutPolicy.sheetTitle(.zeroTempBasal), "Suspendre la basale")
+        XCTAssertEqual(BasalCutPolicy.endNotification(.zeroTempBasal).body, "Fin de la suspension : la basale programmée a repris")
+        XCTAssertEqual(BasalCutPolicy.reminderOffsets(.zeroTempBasal), BasalCutPolicy.untilResumeReminders)
+        let during = LoopModeBanner.make(mode: .closed, pumpSimulated: false, automaticDeliveryAllowed: true, cut: cut,
+                                         now: at(10, 10), timeZone: paris)
+        XCTAssertEqual(during.cutButton, "Reprendre la basale")
+        XCTAssertFalse(during.pumpSuspended)
+        // Pompe vraiment suspendue (changement de patch) : dit en premier, bouton « Reprendre la pompe ».
+        let suspended = LoopModeBanner.make(mode: .closed, pumpSimulated: false, automaticDeliveryAllowed: true, cut: nil,
+                                            now: at(10, 10), timeZone: paris, pumpSuspended: true)
+        XCTAssertEqual(suspended.lines.first, LoopModeBanner.pumpSuspendedLine)
+        XCTAssertEqual(suspended.cutButton, "Reprendre la pompe")
+        XCTAssertTrue(suspended.pumpSuspended)
+        XCTAssertTrue(suspended.cutActive)
+        // Pompe sur le PDM : Loop ne voit pas sa suspension, rien n'est dit.
+        let pdm = LoopModeBanner.make(mode: .open, pumpSimulated: true, automaticDeliveryAllowed: false, cut: nil,
+                                      now: at(10, 10), timeZone: paris, pumpSuspended: true)
+        XCTAssertFalse(pdm.pumpSuspended)
     }
 
     // MARK: Coupure de basale
@@ -348,7 +373,8 @@ final class LoopModeTests: XCTestCase {
         XCTAssertEqual(BasalCutPolicy.kind(mode: .semiClosed, pumpSimulated: true), .simulatedOrder)
         XCTAssertEqual(BasalCutPolicy.kind(mode: .closed, pumpSimulated: true), .simulatedOrder)
         for mode in LoopMode.allCases {
-            XCTAssertEqual(BasalCutPolicy.kind(mode: mode, pumpSimulated: false), .pumpCommand)
+            // 04/12/2026 : vraie pompe = basale temporaire à 0 maintenue par Loop, jamais la pompe suspendue.
+            XCTAssertEqual(BasalCutPolicy.kind(mode: mode, pumpSimulated: false), .zeroTempBasal)
             XCTAssertTrue(BasalCutPolicy.isAllowed(mode: mode, automaticDeliveryAllowed: false),
                           "couper n'injecte rien : toujours permis")
         }

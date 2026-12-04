@@ -228,7 +228,7 @@ private struct DraftRow: View {
     private func preview(carbs: Double) -> BolusPreview {
         let reading = BolusPreview.freshReading(store: store.glucoseReadings, libre: libre.current?.reading, now: now)
         return BolusPreview.make(carbs: carbs, reading: reading, settings: store.settings,
-                                 insulinOnBoard: insulinOnBoard ?? 0, meals: store.meals, now: now)
+                                 insulinOnBoard: insulinOnBoard ?? 0, meals: store.insulinMeals, now: now)
     }
 }
 
@@ -279,7 +279,7 @@ struct PreparedMealBanner: View {
         guard store.settings.tracksGlucose, let insulinOnBoard else { return "\(carbs.fr()) g" }
         let reading = BolusPreview.freshReading(store: store.glucoseReadings, libre: libre.current?.reading)
         guard case let .result(result, _, _) = BolusPreview.make(carbs: carbs, reading: reading, settings: store.settings,
-                                                                 insulinOnBoard: insulinOnBoard, meals: store.meals),
+                                                                 insulinOnBoard: insulinOnBoard, meals: store.insulinMeals),
               !result.isWithheld else { return "\(carbs.fr()) g" }
         return "\(carbs.fr()) g · ≈ \(result.total.fr(store.settings.bolusDigits)) U"
     }

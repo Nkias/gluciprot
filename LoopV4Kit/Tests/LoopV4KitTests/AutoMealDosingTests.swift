@@ -133,3 +133,44 @@ final class AutoMealDosingTests: XCTestCase {
         XCTAssertEqual(AutoMealDosing.next(e, glucose: flat, now: start.addingTimeInterval(120 * 60)), .end(.windowOver))
     }
 }
+
+/// « Envoyer le reste » et repas plus petit que prévu (validés le 01/12/2026).
+final class AutoMealRemainderTests: XCTestCase {
+    /// Petit-déjeuner du 01/12 : 7 U prévus, 1,6 U envoyés, glycémie 132, cible 100, sensibilité 20, IOB 1,61.
+    private let breakfast = AutoMealRemainderContext(moment: .breakfast, estimatedUnits: 7, sentUnits: 1.6, carbRatio: 5,
+                                                     sensitivity: 20, target: 100, glucose: 132, insulinOnBoard: 1.61)
+
+    func testUsualTakesSmallerOfPlannedAndComputed() {
+        let r = AutoMealRemainder.make(breakfast, size: .usual, carbs: nil)
+        XCTAssertEqual(r.planned, 5.4, accuracy: 1e-9)
+        XCTAssertEqual(r.computed!, 7 + 1.6 - 1.61, accuracy: 1e-9)
+        XCTAssertEqual(r.units, 5.4, accuracy: 1e-9)
+        XCTAssertTrue(r.explanation.hasPrefix("Prévu 7 U − déjà envoyé 1,6 U = 5,4 U"))
+    }
+
+    func testSizeAndCarbs() {
+        XCTAssertEqual(AutoMealRemainder.make(breakfast, size: .smaller, carbs: nil).units, 3.3, accuracy: 1e-9)   // 4,9 − 1,6
+        XCTAssertEqual(AutoMealRemainder.make(breakfast, size: .larger, carbs: nil).units, 7.5, accuracy: 1e-9)    // 9,1 − 1,6
+        // 20 g au ratio 5 : 4 U − 1,6 = 2,4 U.
+        XCTAssertEqual(AutoMealRemainder.make(breakfast, size: .larger, carbs: 20).units, 2.4, accuracy: 1e-9)
+    }
+
+    func testFallingGlucoseLimitsDose() {
+        var low = breakfast
+        low.glucose = 80                         // 7 − 1 − 1,61 = 4,39
+        XCTAssertEqual(AutoMealRemainder.make(low, size: .usual, carbs: nil).units, 4.35, accuracy: 1e-9)
+        low.glucose = nil
+        XCTAssertEqual(AutoMealRemainder.make(low, size: .usual, carbs: nil).units, 0)
+    }
+
+    func testExcessAndCarbs() {
+        // Repas de 10 g au ratio 5 (2 U), glycémie à la cible, 4 U actives : 2 U de trop, 10 g à prévoir.
+        let excess = AutoMealExcess.excess(mealUnits: 2, correction: 0, deductedInsulin: 4)
+        XCTAssertEqual(excess!, 2, accuracy: 1e-9)
+        XCTAssertEqual(AutoMealExcess.carbs(for: 2, carbRatio: 5), 10)
+        XCTAssertNil(AutoMealExcess.excess(mealUnits: 2, correction: 0, deductedInsulin: 2.1))
+        XCTAssertEqual(AutoMealExcess.cutMinutes(units: 2, scheduledRate: 1), 120)
+        XCTAssertEqual(AutoMealExcess.cutMinutes(units: 0.4, scheduledRate: 1), 30)
+        XCTAssertEqual(AutoMealExcess.cutMinutes(units: 1, scheduledRate: 1), 60)
+    }
+}

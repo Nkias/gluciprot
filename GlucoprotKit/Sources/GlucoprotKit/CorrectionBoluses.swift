@@ -42,6 +42,60 @@ enum CorrectionBoluses {
         return remaining.sorted { $0.start < $1.start }
     }
 
+    /// Bolus fait à part, rattaché à un repas enregistré à 0 U (01/12/2026) : de 5 min avant à 35 min après le repas.
+    static let attachBefore: TimeInterval = 5 * 60
+    static let attachAfter: TimeInterval = 35 * 60
+
+    /// Bolus non automatiques, faits à part, rattachés aux repas enregistrés à 0 U : chaque bolus va au repas à 0 U
+    /// le plus proche avant lui. Rien n'est écrit dans le repas (la synchro avec Loop n'en renote donc aucune dose) :
+    /// le rattachement sert à l'affichage, au bilan et aux analyses.
+    static func attached(deliveries: [InsulinDelivery], meals: [Meal], links: [UUID: LoopMealLink] = [:]) -> [UUID: [InsulinDelivery]] {
+        let free = unmatched(deliveries: deliveries, meals: meals, links: links)
+        let zeroMeals = meals.filter { $0.bolus <= 0 && !$0.items.isEmpty }.sorted { $0.date < $1.date }
+        var result: [UUID: [InsulinDelivery]] = [:]
+        for dose in free {
+            let candidates = zeroMeals.filter {
+                dose.start >= $0.date.addingTimeInterval(-attachBefore) && dose.start <= $0.date.addingTimeInterval(attachAfter)
+            }
+            // Le repas le plus récent avant le bolus, sinon celui juste après.
+            guard let meal = candidates.last(where: { $0.date <= dose.start }) ?? candidates.first else { continue }
+            result[meal.id, default: []].append(dose)
+        }
+        return result
+    }
+
+    /// Pré-bolus fait à part dans Loop (04/12/2026, 15,5 U déclarées 29 min avant le dîner, ignorées par la prévision) :
+    /// rattaché au repas s'il est fait jusqu'à 45 min avant, ou jusqu'à 35 min après.
+    static let preBolusWindow: TimeInterval = 45 * 60
+
+    /// Repas tels que la prévision et les alertes doivent les voir (04/12/2026) : chaque bolus fait à part dans Loop
+    /// (déclaré après un bolus au PDM, ou envoyé depuis l'écran Loop) s'ajoute au repas le plus proche, de 45 min avant à
+    /// 35 min après ; sinon il devient une dose seule à son heure (repas sans aliment). Les bolus automatiques de Loop
+    /// n'en font jamais partie, et une dose déjà notée dans un repas n'est jamais comptée deux fois (`unmatched`).
+    /// Rien n'est écrit dans le Store : ce n'est qu'une vue pour les calculs.
+    static func mealsWithLoopBoluses(meals: [Meal], deliveries: [InsulinDelivery],
+                                     links: [UUID: LoopMealLink] = [:]) -> [Meal] {
+        let free = unmatched(deliveries: deliveries, meals: meals, links: links)
+        guard !free.isEmpty else { return meals }
+        var result = meals
+        for dose in free {
+            let candidates = result.indices.filter { index in
+                let meal = result[index]
+                return !meal.items.isEmpty
+                    && dose.start >= meal.date.addingTimeInterval(-preBolusWindow)
+                    && dose.start <= meal.date.addingTimeInterval(attachAfter)
+            }
+            if let index = candidates.min(by: {
+                abs(result[$0].date.timeIntervalSince(dose.start)) < abs(result[$1].date.timeIntervalSince(dose.start))
+            }) {
+                result[index].bolus += dose.units
+            } else {
+                result.append(Meal(date: dose.start, items: [], glucose: nil, bolus: dose.units))
+            }
+        }
+        return result.sorted { $0.date < $1.date }
+    }
+
     /// Unités de ces bolus, ajoutées à l'insuline du jour.
     static func totalUnits(_ boluses: [InsulinDelivery]) -> Double {
         boluses.reduce(0) { $0 + $1.units }

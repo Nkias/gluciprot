@@ -25,5 +25,6 @@ appliquer() {
 appliquer Loop loop.patch
 appliquer LoopKit loopkit.patch
 appliquer NightscoutRemoteCGM nightscout-remote-cgm.patch
+appliquer MedtrumKit medtrumkit.patch
 
 echo "Terminé. Renseigne ensuite ton Team ID dans LoopConfigOverride.xcconfig (LOOP_DEVELOPMENT_TEAM)."

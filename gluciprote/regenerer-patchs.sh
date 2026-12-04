@@ -15,3 +15,4 @@ regenerer() {
 regenerer Loop loop.patch
 regenerer LoopKit loopkit.patch
 regenerer NightscoutRemoteCGM nightscout-remote-cgm.patch
+regenerer MedtrumKit medtrumkit.patch

@@ -257,14 +257,14 @@ final class WatchCalendar {
                                                 heartRate: heartRate, nextMeal: nextMeal, now: now)
         }
         // Glycémie, flèche et unité comme dans l'îlot (mesures du capteur, de Loop dans Loop).
-        let state = IslandContent.make(form: .normal, readings: store.glucoseReadings, settings: settings, meals: store.meals,
+        let state = IslandContent.make(form: .normal, readings: store.glucoseReadings, settings: settings, meals: store.insulinMeals,
                                        heartRate: nil, activeKcal: nil, insulinOnBoard: nil, now: now)
         let glucose = state.measuredAt.map { WatchCalendarFormat.Glucose(text: state.glucoseText, arrow: state.arrow, measuredAt: $0) }
         let insulin: Double?
         if let loop {
             insulin = await loop.insulinOnBoard()
         } else {
-            insulin = BolusCalculator.activeInsulin(loop: nil, pumpConfigured: false, meals: store.meals,
+            insulin = BolusCalculator.activeInsulin(loop: nil, pumpConfigured: false, meals: store.insulinMeals,
                                                     deletedMeals: LoopMealLog.deletedMealsByID, at: now,
                                                     settings: settings)
         }

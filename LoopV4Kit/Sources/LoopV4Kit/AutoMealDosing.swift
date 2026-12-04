@@ -85,6 +85,8 @@ public enum AutoMealDosing {
 
     public enum EndReason: String, Codable, Sendable {
         case complete, noRise, windowOver, mealEntered, userBolus, userStopped, refused
+        /// « Envoyer le reste » touché (04/12/2026) : plus aucun envoi automatique pour ce repas.
+        case remainderSent
 
         /// En clair, pour le journal et les alertes.
         public var label: String {
@@ -96,6 +98,7 @@ public enum AutoMealDosing {
             case .userBolus: return "bolus fait par l'utilisateur"
             case .userStopped: return "« Je ne mange pas / plus tard »"
             case .refused: return "envoi impossible"
+            case .remainderSent: return "reste envoyé à ta demande"
             }
         }
     }
@@ -155,6 +158,123 @@ public enum AutoMealDosing {
         if let last = episode.lastSend, now >= last, now.timeIntervalSince(last) < stepSpacing { return .wait }
         let units = CorrectionPolicy.roundDown(min(episode.remainingUnits, maximumStep))
         return units > 0 ? .send(units) : .end(.complete)
+    }
+}
+
+// MARK: - « Envoyer le reste » (validé par Caroline le 01/12/2026)
+
+/// Taille du repas annoncée au moment d'envoyer le reste, par rapport au repas habituel.
+public enum AutoMealSize: String, CaseIterable, Identifiable, Sendable {
+    case smaller, usual, larger
+
+    public var id: String { rawValue }
+    public var factor: Double {
+        switch self {
+        case .smaller: return 0.7
+        case .usual: return 1
+        case .larger: return 1.3
+        }
+    }
+    public var label: String {
+        switch self {
+        case .smaller: return "Plus petit"
+        case .usual: return "Habituel"
+        case .larger: return "Plus gros"
+        }
+    }
+}
+
+/// Ce qu'il faut savoir pour proposer « Envoyer le reste » d'un repas automatique.
+public struct AutoMealRemainderContext: Equatable, Sendable {
+    public var moment: MealMoment
+    /// Dose estimée du repas habituel.
+    public var estimatedUnits: Double
+    public var sentUnits: Double
+    public var carbRatio: Double
+    public var sensitivity: Double
+    public var target: Double
+    public var glucose: Double?
+    public var insulinOnBoard: Double?
+
+    public init(moment: MealMoment, estimatedUnits: Double, sentUnits: Double, carbRatio: Double, sensitivity: Double,
+                target: Double, glucose: Double?, insulinOnBoard: Double?) {
+        self.moment = moment
+        self.estimatedUnits = estimatedUnits
+        self.sentUnits = sentUnits
+        self.carbRatio = carbRatio
+        self.sensitivity = sensitivity
+        self.target = target
+        self.glucose = glucose
+        self.insulinOnBoard = insulinOnBoard
+    }
+}
+
+/// Dose du reste : le plus petit entre (prévu − déjà envoyé) et le calcul du moment (repas + correction − insuline
+/// active), jamais négatif, arrondi au pas de la pompe vers le bas.
+public struct AutoMealRemainder: Equatable, Sendable {
+    /// Dose du repas : estimée (taille) ou d'après les glucides saisis.
+    public var mealUnits: Double
+    public var sentUnits: Double
+    /// Prévu − déjà envoyé.
+    public var planned: Double
+    /// Calcul du moment, nil si glycémie ou insuline active inconnues (alors : rien n'est envoyé).
+    public var computed: Double?
+    public var units: Double
+
+    public static func make(_ context: AutoMealRemainderContext, size: AutoMealSize, carbs: Double?) -> AutoMealRemainder {
+        let meal: Double
+        if let carbs, carbs.isFinite, carbs > 0, context.carbRatio > 0 {
+            meal = carbs / context.carbRatio
+        } else {
+            meal = context.estimatedUnits * size.factor
+        }
+        let planned = meal - context.sentUnits
+        var computed: Double?
+        if let glucose = context.glucose, glucose.isFinite, context.sensitivity > 0,
+           let iob = context.insulinOnBoard, iob.isFinite {
+            computed = meal + (glucose - context.target) / context.sensitivity - max(0, iob)
+        }
+        let units = computed.map { CorrectionPolicy.roundDown(max(0, min(planned, $0))) } ?? 0
+        return AutoMealRemainder(mealUnits: meal, sentUnits: context.sentUnits, planned: planned, computed: computed, units: units)
+    }
+
+    /// « Prévu 7 U − déjà envoyé 1,6 U = 5,4 U ; calcul du moment (glycémie, insuline active) : 5,1 U. »
+    public var explanation: String {
+        let n: (Double) -> String = { LoopActions.number($0) }
+        var text = "Prévu \(n(mealUnits)) U − déjà envoyé \(n(sentUnits)) U = \(n(max(0, planned))) U"
+        if let computed {
+            text += " ; calcul du moment (glycémie, insuline active) : \(n(max(0, computed))) U"
+        } else {
+            text += " ; glycémie ou insuline active inconnue : rien n'est envoyé"
+        }
+        return text + "."
+    }
+}
+
+/// Repas finalement plus petit que ce qui a été envoyé (validé le 01/12/2026) : insuline en trop et glucides à prévoir.
+public enum AutoMealExcess {
+    /// Sous ce seuil, rien n'est signalé.
+    public static let minimumUnits = 0.3
+
+    /// Insuline en trop : la part négative du calcul (repas + correction − insuline active) ; nil sous le seuil.
+    public static func excess(mealUnits: Double, correction: Double, deductedInsulin: Double) -> Double? {
+        let raw = mealUnits + correction - deductedInsulin
+        guard raw.isFinite, -raw >= minimumUnits else { return nil }
+        return -raw
+    }
+
+    /// Glucides qui couvrent cette insuline (ratio du moment), arrondis au gramme supérieur.
+    public static func carbs(for units: Double, carbRatio: Double) -> Double {
+        guard units > 0, carbRatio > 0 else { return 0 }
+        return (units * carbRatio).rounded(.up)
+    }
+
+    /// Durée de basale à 0 qui retire cette insuline : excès ÷ basale programmée, entre 30 min et 2 h, par 15 min.
+    public static func cutMinutes(units: Double, scheduledRate: Double?) -> Int {
+        guard let rate = scheduledRate, rate > 0, units > 0 else { return 30 }
+        let minutes = units / rate * 60
+        let stepped = Int((minutes / 15).rounded(.up)) * 15
+        return min(120, max(30, stepped))
     }
 }
 

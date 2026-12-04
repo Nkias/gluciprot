@@ -24,8 +24,20 @@ public enum AutomaticBolus {
 /// Caroline) : de nouveau permises le jour. La nuit (0 h – 6 h), jamais de hausse automatique
 /// (`NightAutomaticDosing`) ; baisses et coupures toujours permises. Une basale temporaire posée par l'utilisateur
 /// n'est jamais touchée.
+/// 30/11/2026 (Caroline) : la hausse va jusqu'à 2 fois la basale programmée (et jamais au-dessus de la basale maximale
+/// de Loop), et aucune hausse quand l'insuline active dépasse 8 U.
 public enum AutomaticBasal {
     public static var raisesAllowed = true
+    public static let maximumFactor = 2.0
+    public static let insulinOnBoardLimit = 8.0
+
+    /// Débit permis pour une hausse demandée (`rate` > `scheduled`). nil : aucune hausse permise (garder ou revenir au
+    /// programme).
+    public static func cappedRaise(rate: Double, scheduled: Double, insulinOnBoard: Double?) -> Double? {
+        guard raisesAllowed, rate.isFinite, scheduled.isFinite, scheduled > 0, rate > scheduled else { return nil }
+        guard let insulinOnBoard, insulinOnBoard.isFinite, insulinOnBoard <= insulinOnBoardLimit else { return nil }
+        return min(rate, scheduled * maximumFactor)
+    }
 }
 
 // MARK: - Mode de boucle
@@ -52,7 +64,7 @@ public enum LoopMode: String, Codable, CaseIterable, Sendable, Identifiable {
     public var summary: String {
         if !AutomaticBolus.allowed && self != .open {
             return self == .closed
-                ? "Loop ajuste la basale toutes les 5 min. Dans les 2 h après un repas : correction automatique au-dessus de 230 (5 U au plus), proposition de 190 à 230, suggestion en dessous. Hors repas : corrections proposées. De 0 h à 6 h : suggestions seulement."
+                ? "Loop ajuste la basale toutes les 5 min (jusqu'à 2 fois la programmée, de 6 h à minuit). Corrections : envoi automatique à 210 ou plus (après un repas 5 U au plus, sinon 40 % et 2 U au plus), proposition de 190 à 209, suggestion en dessous. Repas habituels dosés par Loop en plusieurs fois. De 0 h à 6 h : coupure de basale et suggestions seulement."
                 : "Loop ajuste la basale toutes les 5 min (jamais de hausse de 0 h à 6 h). Aucun bolus automatique : corrections et doses de repas te sont proposées, tu valides."
         }
         switch self {
@@ -74,7 +86,7 @@ public enum LoopMode: String, Codable, CaseIterable, Sendable, Identifiable {
             return ["Loop fait seul les petites corrections et te propose les doses de repas : c'est toi qui valides.",
                     "Tout se gère depuis le téléphone, dans Loop."]
         case .closed where !AutomaticBolus.allowed:
-            return ["Basale ajustée ; après un repas, correction automatique au-dessus de 230, proposition de 190 à 230.",
+            return ["Basale ajustée ; correction automatique à 210 ou plus, proposition de 190 à 209.",
                     "Tout se gère depuis le téléphone, dans Loop."]
         case .closed:
             return ["Loop fait lui-même les bolus, repas compris ; au-delà de "
@@ -93,7 +105,7 @@ public enum LoopMode: String, Codable, CaseIterable, Sendable, Identifiable {
         case .closed:
             return AutomaticBolus.allowed
                 ? "Loop ajuste la basale et fait des bolus de correction automatiques. Tu fais toujours tes bolus de repas."
-                : "Loop ajuste la basale toutes les 5 min. Dans les 2 h après un repas : correction automatique au-dessus de 230 (5 U au plus), proposition de 190 à 230, suggestion en dessous. Hors repas : corrections proposées. De 0 h à 6 h : suggestions seulement. Tu fais tes bolus de repas."
+                : "Loop ajuste la basale toutes les 5 min (jusqu'à 2 fois la programmée, de 6 h à minuit). Corrections : envoi automatique à 210 ou plus (après un repas 5 U au plus, sinon 40 % et 2 U au plus), proposition de 190 à 209, suggestion en dessous. Repas habituels dosés par Loop en plusieurs fois. De 0 h à 6 h : coupure de basale et suggestions seulement. Tu fais tes bolus de repas."
         }
     }
 
@@ -106,7 +118,7 @@ public enum LoopMode: String, Codable, CaseIterable, Sendable, Identifiable {
                     "Bolus de repas : c'est toi qui les fais, dans Loop."]
         case .closed:
             return [AutomaticBolus.allowed ? "Basale ajustée toutes les 5 min, corrections par petits bolus automatiques."
-                                           : "Basale ajustée. Après un repas : correction automatique au-dessus de 230, proposition de 190 à 230.",
+                                           : "Basale ajustée. Correction automatique à 210 ou plus, proposition de 190 à 209.",
                     "Bolus de repas : c'est toi qui les fais, dans Loop."]
         }
     }
@@ -331,7 +343,7 @@ public enum AutomaticAlgorithm: String, Codable, CaseIterable, Sendable, Identif
         if !AutomaticBolus.allowed {
             switch self {
             case .loopOriginal:
-                return "La boucle éprouvée de Loop : elle ajuste la basale (basales temporaires). Ses corrections te sont proposées (en fermée, automatiques au-dessus de 230 dans les 2 h après un repas). Garde-fous : seuil de sécurité, débit maximal."
+                return "La boucle éprouvée de Loop : elle ajuste la basale (basales temporaires). Ses corrections te sont proposées (en fermée, automatiques à 210 ou plus). Garde-fous : seuil de sécurité, débit maximal."
             case .custom:
                 return "Ton algorithme : Loop ne fait que baisser ou couper la basale ; ses corrections te sont proposées, aucun bolus automatique."
             case .trio:
@@ -444,12 +456,19 @@ public struct LoopModeBanner: Equatable, Sendable {
     /// Bouton du bandeau : « Couper la basale » ou « Reprendre la basale ».
     public var cutButton: String
     public var cutActive: Bool
+    /// Vraie suspension de la pompe (changement de patch, alarme, ou suspension faite ailleurs que par le bouton) :
+    /// Loop ne pilote plus rien. Le bouton devient « Reprendre la pompe » (04/12/2026).
+    public var pumpSuspended: Bool = false
+
+    public static let pumpSuspendedLine = "Pompe suspendue : Loop ne pilote plus rien"
+    public static let resumePumpButton = "Reprendre la pompe"
 
     public static let pumpSimulatedLine = "Pompe connectée au PDM : Loop ne peut rien lui envoyer, tout est simulé"
     public static let simulationLine = "Aucune insuline envoyée par Loop : l'algorithme joue dans l'onglet Fantôme"
 
     public static func make(mode: LoopMode, pumpSimulated: Bool, automaticDeliveryAllowed: Bool,
-                            cut: BasalCut?, now: Date, timeZone: TimeZone = .current) -> LoopModeBanner {
+                            cut: BasalCut?, now: Date, timeZone: TimeZone = .current,
+                            pumpSuspended: Bool = false) -> LoopModeBanner {
         let simulation = LoopModePolicy.isSimulation(mode, pumpSimulated: pumpSimulated,
                                                      automaticDeliveryAllowed: automaticDeliveryAllowed)
         let delivers = LoopModePolicy.deliversAutomatically(mode, pumpSimulated: pumpSimulated,
@@ -463,11 +482,16 @@ public struct LoopModeBanner: Equatable, Sendable {
         }
         let active = cut.map { $0.isActive(now: now) } == true
         if let cut, active { lines.append(cut.statusText(now: now, timeZone: timeZone)) }
+        // Pompe vraiment suspendue sans coupure de Loop en cours : rien n'est piloté, c'est dit en premier.
+        let suspendedAlone = pumpSuspended && !pumpSimulated && !(active && cut?.kind == .pumpCommand)
+        if suspendedAlone { lines.insert(pumpSuspendedLine, at: 0) }
+        let cutButton = suspendedAlone ? resumePumpButton
+            : (active ? "Reprendre la basale" : (pumpSimulated ? "Couper la basale" : "Suspendre la basale"))
         return LoopModeBanner(cancelButton: cut.map { $0.canCancelDeclaration(now: now) } == true
                                 ? "Annuler la déclaration" : nil,
                               mode: mode, title: mode.title, badge: simulation ? "Simulation" : nil, lines: lines,
-                              tint: mode.tint, cutButton: active ? "Reprendre la basale" : "Couper la basale",
-                              cutActive: active)
+                              tint: mode.tint, cutButton: cutButton,
+                              cutActive: active || suspendedAlone, pumpSuspended: suspendedAlone)
     }
 
     public static let pilotPrefix = "Piloté par : "
@@ -529,8 +553,16 @@ public enum BasalCutKind: String, Codable, Sendable {
     /// Semi-fermée ou fermée, pompe simulée : ordre de couper, que Loop ne peut qu'enregistrer ; à faire aussi sur
     /// le PDM.
     case simulatedOrder
-    /// Vraie pompe pilotée par Loop : Loop suspend la pompe (chemin normal de suspension de Loop).
+    /// Vraie pompe pilotée par Loop : Loop suspend la pompe (chemin normal de suspension de Loop). Plus créée
+    /// depuis le 04/12/2026 (voir `zeroTempBasal`) ; gardée pour reprendre une coupure commencée avant.
     case pumpCommand
+    /// Vraie pompe pilotée par Loop (04/12/2026, « Suspendre la basale ») : basale temporaire à 0, reposée par Loop à
+    /// chaque boucle jusqu'à la fin. La pompe n'est jamais suspendue : Loop continue de boucler (pas d'alerte « Échec
+    /// de Loop »), verrous, prévisions et alertes restent actifs, et la basale programmée reprend seule à la fin.
+    case zeroTempBasal
+
+    /// Loop commande la vraie pompe (et ne fait pas que noter une déclaration).
+    public var commandsPump: Bool { self == .pumpCommand || self == .zeroTempBasal }
 }
 
 /// Une coupure de basale, de son début à sa reprise.
@@ -571,7 +603,7 @@ public struct BasalCut: Codable, Equatable, Sendable, Identifiable {
     }
 
     /// Déclarée (pompe simulée) : Loop ne voit pas le PDM, la coupure n'est jamais comptée plus de 4 h.
-    public var isDeclared: Bool { kind != .pumpCommand }
+    public var isDeclared: Bool { !kind.commandsPump }
 
     /// Fin au plus tard : la fin choisie, ou, pour une coupure déclarée « jusqu'à reprise », début + 4 h.
     public var latestEnd: Date? {
@@ -605,6 +637,12 @@ public struct BasalCut: Codable, Equatable, Sendable, Identifiable {
 
     /// « Basale coupée · encore 23 min (jusqu'à 14:35) » ou « Basale coupée depuis 13:10, jusqu'à reprise ».
     public func statusText(now: Date, timeZone: TimeZone = .current) -> String {
+        if kind == .zeroTempBasal {
+            if let remaining = remaining(now: now), let plannedEnd {
+                return "Basale suspendue (à 0) · encore \(BasalCutPolicy.durationText(remaining)) (jusqu'à \(BasalCutPolicy.clock(plannedEnd, timeZone)))"
+            }
+            return "Basale suspendue (à 0) depuis \(BasalCutPolicy.clock(start, timeZone)), jusqu'à reprise"
+        }
         if let remaining = remaining(now: now), let plannedEnd {
             return "Basale coupée · encore \(BasalCutPolicy.durationText(remaining)) (jusqu'à \(BasalCutPolicy.clock(plannedEnd, timeZone)))"
         }
@@ -622,7 +660,7 @@ public enum BasalCutPolicy {
     public static func isAllowed(mode: LoopMode, automaticDeliveryAllowed: Bool) -> Bool { true }
 
     public static func kind(mode: LoopMode, pumpSimulated: Bool) -> BasalCutKind {
-        guard pumpSimulated else { return .pumpCommand }
+        guard pumpSimulated else { return .zeroTempBasal }
         return mode == .open ? .declaration : .simulatedOrder
     }
 
@@ -637,7 +675,7 @@ public enum BasalCutPolicy {
     public static let untilResumeReminders: [TimeInterval] = [3600, 2 * 3600, 3 * 3600, 4 * 3600, 6 * 3600]
 
     public static func reminderOffsets(_ kind: BasalCutKind) -> [TimeInterval] {
-        kind == .pumpCommand ? untilResumeReminders : untilResumeReminders.filter { $0 < declaredMaxDuration }
+        kind.commandsPump ? untilResumeReminders : untilResumeReminders.filter { $0 < declaredMaxDuration }
     }
 
     /// Notification de la fin d'office d'une coupure déclarée « jusqu'à reprise ».
@@ -647,7 +685,11 @@ public enum BasalCutPolicy {
 
     /// Titre de la feuille de choix de la durée.
     public static func sheetTitle(_ kind: BasalCutKind) -> String {
-        kind == .declaration ? "J'ai coupé la basale sur le PDM" : "Couper la basale"
+        switch kind {
+        case .declaration: return "J'ai coupé la basale sur le PDM"
+        case .zeroTempBasal: return "Suspendre la basale"
+        case .simulatedOrder, .pumpCommand: return "Couper la basale"
+        }
     }
 
     public static func sheetMessage(_ kind: BasalCutKind) -> String {
@@ -658,6 +700,8 @@ public enum BasalCutPolicy {
             return "Pour combien de temps ? Pompe simulée : Loop ne fait que noter la coupure, fais-le aussi sur le PDM."
         case .pumpCommand:
             return "Pour combien de temps ? Loop suspend la pompe, puis reprend la basale à la fin."
+        case .zeroTempBasal:
+            return "Pour combien de temps ? Loop met la basale à 0 et la maintient à 0 jusqu'à la fin, sans arrêter la pompe : Loop continue de boucler. La basale programmée reprend toute seule à la fin."
         }
     }
 
@@ -671,6 +715,8 @@ public enum BasalCutPolicy {
             return "Pompe simulée : fais-le aussi sur le PDM. Coupure notée \(length)."
         case .pumpCommand:
             return "Basale coupée \(length)."
+        case .zeroTempBasal:
+            return "Basale à 0 \(length). La pompe tourne et Loop continue de boucler."
         }
     }
 
@@ -681,14 +727,17 @@ public enum BasalCutPolicy {
             return ("Fin de la coupure", "Fin de la coupure : reprends la basale sur le PDM")
         case .pumpCommand:
             return ("Fin de la coupure", "Fin de la coupure : Loop reprend la basale de la pompe")
+        case .zeroTempBasal:
+            return ("Fin de la suspension", "Fin de la suspension : la basale programmée a repris")
         }
     }
 
     /// Rappel pendant une coupure « jusqu'à reprise ».
     public static func reminder(_ kind: BasalCutKind, since start: Date, timeZone: TimeZone = .current) -> (title: String, body: String) {
-        let where_ = kind == .pumpCommand ? "" : " Reprends-la sur le PDM, puis"
-        return ("Basale toujours coupée",
-                "Basale coupée depuis \(clock(start, timeZone)).\(where_) touche « Reprendre la basale » dans Loop.")
+        let where_ = kind.commandsPump ? "" : " Reprends-la sur le PDM, puis"
+        let word = kind == .zeroTempBasal ? "suspendue" : "coupée"
+        return ("Basale toujours \(word)",
+                "Basale \(word) depuis \(clock(start, timeZone)).\(where_) touche « Reprendre la basale » dans Loop.")
     }
 
     /// Pompe simulée : la suspension est écrite OUVERTE (fin = début), jamais avec une fin future. Une entrée

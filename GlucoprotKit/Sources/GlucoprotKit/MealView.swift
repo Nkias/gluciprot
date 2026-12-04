@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 /// Aliment en cours de saisie dans le repas.
 private struct DraftItem: Identifiable {
@@ -53,6 +54,10 @@ struct MealView: View {
     /// La glycémie tapée est déjà dans l'historique (bouton « Enregistrer cette mesure ») : pas de doublon au repas.
     @State private var manualGlucoseLogged = false
     @State private var basalCutMessage: String?
+    /// Repas plus petit que ce que Loop a envoyé (04/12/2026) : choix fait (« Couper la basale » ou « Ne rien
+    /// couper »), et message.
+    @State private var excessMessage: String?
+    @State private var handlingExcess = false
     /// Rappel du repère de taille, avant d'ouvrir l'appareil photo.
     @State private var remindingPhotoReference = false
     @State private var showingSaved = false
@@ -117,18 +122,18 @@ struct MealView: View {
             at: .now,
             resugar: resugar || (glucose == nil && sensorShowsLow),
             insulinOnBoard: insulinOnBoard ?? 0,
-            carbsOnBoard: GlucoseModel.carbsOnBoard(meals: store.meals, at: .now),
-            carbsOnBoardInsulin: GlucoseModel.carbsOnBoardInsulin(meals: store.meals, at: .now, settings: store.settings)
+            carbsOnBoard: GlucoseModel.carbsOnBoard(meals: store.insulinMeals, at: .now),
+            carbsOnBoardInsulin: GlucoseModel.carbsOnBoardInsulin(meals: store.insulinMeals, at: .now, settings: store.settings)
         )
     }
 
     /// Délai idéal avant de manger et effet attendu du bolus, si un bolus est prévu.
     private var bolusTiming: BolusTiming? {
         guard store.settings.tracksGlucose, let glucose, !result.isWithheld, !items.isEmpty else { return nil }
-        let forecast = GlucoseForecast.make(readings: store.glucoseReadings, meals: store.meals, settings: store.settings)
+        let forecast = GlucoseForecast.make(readings: store.glucoseReadings, meals: store.insulinMeals, settings: store.settings)
         return BolusTiming.make(
             glucose: glucose, trend: forecast?.trend, unexplained: forecast?.unexplainedTrend ?? 0,
-            meals: store.meals, carbs: totalCarbs, bolus: usesPump ? result.total : injectedBolus,
+            meals: store.insulinMeals, carbs: totalCarbs, bolus: usesPump ? result.total : injectedBolus,
             settings: store.settings
         )
     }
@@ -668,6 +673,44 @@ struct MealView: View {
         glucoseIsManual = false
     }
 
+    /// Repas plus petit que ce que Loop a déjà envoyé (validé par Caroline le 01/12/2026) : aucun bolus, alerte avec
+    /// le choix de couper la basale ou non (repas long, d'autres plats peuvent arriver). Sans réponse, Loop garde son
+    /// pilotage habituel (coupure si la prévision baisse).
+    @ViewBuilder
+    private func excessCard(_ excess: Double) -> some View {
+        let carbs = (excess * store.settings.carbRatio(at: .now)).rounded(.up)
+        VStack(alignment: .leading, spacing: 8) {
+            Label("\(excess.fr(1)) U de trop pour ce repas : prévois \(carbs.fr(0)) g de glucides si ta glycémie baisse.",
+                  systemImage: "exclamationmark.octagon.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.danger)
+            if let excessMessage {
+                Text(excessMessage).font(.footnote)
+            } else {
+                Button {
+                    guard let loop, !handlingExcess else { return }
+                    handlingExcess = true
+                    Task {
+                        excessMessage = await loop.suspendBasalForExcess(units: excess)
+                        handlingExcess = false
+                    }
+                } label: {
+                    Label(handlingExcess ? "Coupure en cours…" : "Couper la basale", systemImage: "pause.circle.fill")
+                }
+                .disabled(handlingExcess)
+                Button {
+                    MealFollowUpReminder.schedule()
+                    excessMessage = "Rien n'est coupé. Rappel dans 30 min pour saisir la suite du repas."
+                } label: {
+                    Label("Ne rien couper, d'autres plats arrivent", systemImage: "fork.knife")
+                }
+                Text("Sans réponse, Loop garde son pilotage habituel : il baisse ou coupe la basale si la glycémie prévue descend.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     /// Coupure de basale demandée après une glycémie basse saisie à la main (capteur déclaré défaillant).
     private func cutBasalForLowGlucose() {
         guard let loop, !cuttingBasal else { return }
@@ -1008,6 +1051,28 @@ struct MealView: View {
             }
             }
             .heroRows(hero)
+            if usesPump, let sent = loop?.recentAutomaticMealUnits, sent > 0 {
+                Label("Loop a déjà envoyé \(sent.fr(2)) U pour ce repas (repas automatique), comptés dans l'insuline active. Au-dessus du calcul, Loop demandera une confirmation.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.red)
+                if !items.isEmpty, !result.isWithheld {
+                    // Détail du complément (04/12/2026) : sans lui, il ressemblait à la dose du repas entier.
+                    Text("Complément : \(result.breakdown).")
+                        .font(.footnote.monospacedDigit())
+                }
+                if items.isEmpty {
+                    // Repas pas encore défini (04/12/2026) : le reste part sur une estimation, corrigée ensuite ici.
+                    Button {
+                        loop?.presentAutoMealRemainder()
+                    } label: {
+                        Label("Repas pas encore défini ? Envoyer le reste", systemImage: "paperplane.fill")
+                    }
+                }
+                if usesPump, !items.isEmpty, let excess = result.excessUnits {
+                    excessCard(excess)
+                }
+            }
         } header: {
             Text("Bolus")
         } footer: {
@@ -1118,7 +1183,8 @@ struct MealView: View {
         sending = true
         if usesPump && !result.isWithheld {
             // Loop enregistre les glucides et le bolus ; le repas n'est gardé que si Loop a validé.
-            loop.presentBolus(carbs: carbs, bolus: chosenBolus, date: date, foodType: foodType) { bolus, carbEntryID in
+            let detail = (loop.recentAutomaticMealUnits ?? 0) > 0 ? result.breakdown : nil
+            loop.presentBolus(carbs: carbs, bolus: chosenBolus, date: date, foodType: foodType, detail: detail) { bolus, carbEntryID in
                 if let bolus {
                     saveMeal(bolus: bolus, date: date, loopCarbEntry: carbEntryID)
                 } else {
@@ -1930,5 +1996,19 @@ enum GlucoseTrendArrow {
         case "↘": "en baisse"
         default: "stable"
         }
+    }
+}
+
+/// « Ne rien couper, d'autres plats arrivent » (04/12/2026) : rappel 30 min plus tard pour saisir la suite du repas.
+enum MealFollowUpReminder {
+    static let identifier = "glucoprot.mealFollowUp"
+
+    static func schedule(after delay: TimeInterval = 30 * 60) {
+        let content = UNMutableNotificationContent()
+        content.title = "Suite du repas"
+        content.body = "Saisis la suite de ton repas dans Gluciprote : la dose sera recalculée avec ce que Loop a déjà envoyé."
+        content.sound = .default
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
     }
 }

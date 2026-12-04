@@ -1268,19 +1268,22 @@ index 8f8f9dce0990feee9b2cc19107d8ea617cfb2ad3..92efca0b53b1bf8e7815e2c494f04b18
  			isa = XCSwiftPackageProductDependency;
  			package = C1CCF10B2858F4F70035389C /* XCRemoteSwiftPackageReference "SwiftCharts" */;
 diff --git a/Loop/AppDelegate.swift b/Loop/AppDelegate.swift
-index f54306c3eb1ba450fd28eb6b8af3127b2c418a95..aa72682d3dcd9bd0090780709c40ccebe2f01c0a 100644
+index f54306c3eb1ba450fd28eb6b8af3127b2c418a95..666bcb308aaec417d57f8fbc5fd12b174e1ea0cf 100644
 --- a/Loop/AppDelegate.swift
 +++ b/Loop/AppDelegate.swift
-@@ -7,6 +7,8 @@
+@@ -7,7 +7,11 @@
  //
  
  import UIKit
 +import UserNotifications
 +import AVFoundation
  import LoopKit
++import LoopV4Kit
++import ObjectiveC
  
  final class AppDelegate: UIResponder, UIApplicationDelegate {
-@@ -33,9 +35,89 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
+ 
+@@ -33,9 +37,91 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
          // The window is owned by the scene, so app manager initialization and launch are
          // deferred to `SceneDelegate.scene(_:willConnectTo:options:)`.
          self.launchOptions = launchOptions
@@ -1288,6 +1291,8 @@ index f54306c3eb1ba450fd28eb6b8af3127b2c418a95..aa72682d3dcd9bd0090780709c40cceb
 +        // Loop v4 : catégorie de la basale temporaire proposée (« Appliquer » / « Refuser »), et délégué des
 +        // notifications posé AVANT la fin du lancement : Loop relancé par « Appliquer » reçoit toujours la réponse.
 +        NotificationManager.registerCategories()
++        // Bouton « Alertes » des Réglages (04/12/2026) : filtre posé avant toute notification.
++        AlertsMuteFilter.install()
 +        UNUserNotificationCenter.current().delegate = loopAppManager
          return true
      }
@@ -1370,6 +1375,56 @@ index f54306c3eb1ba450fd28eb6b8af3127b2c418a95..aa72682d3dcd9bd0090780709c40cceb
      // MARK: - UIApplicationDelegate - Scene Configuration
  
      func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+@@ -77,3 +163,49 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
+         return loopAppManager.supportedInterfaceOrientations
+     }
+ }
++
++/// Bouton « Alertes » des Réglages (04/12/2026) : pendant la coupure choisie, aucune notification de Loop ni de
++/// Gluciprote ne part, sauf celles d'hypo (`AlertsMuteStore.keptIdentifiers`). Le filtre est posé une seule fois sur
++/// `UNUserNotificationCenter.add`, par où passent toutes les notifications (Loop, LoopKit, pompe, capteur, Gluciprote).
++/// Une notification prévue après la fin de la coupure, ou répétée (rappel quotidien), part normalement.
++enum AlertsMuteFilter {
++    private static var installed = false
++
++    static func install() {
++        guard !installed else { return }
++        installed = true
++        let selector = NSSelectorFromString("addNotificationRequest:withCompletionHandler:")
++        guard let method = class_getInstanceMethod(UNUserNotificationCenter.self, selector) else { return }
++        typealias Original = @convention(c) (AnyObject, Selector, UNNotificationRequest, (@convention(block) (Error?) -> Void)?) -> Void
++        let original = unsafeBitCast(method_getImplementation(method), to: Original.self)
++        let replacement: @convention(block) (AnyObject, UNNotificationRequest, (@convention(block) (Error?) -> Void)?) -> Void = { center, request, completion in
++            if shouldDeliver(request) {
++                original(center, selector, request, completion)
++            } else {
++                completion?(nil)
++            }
++        }
++        method_setImplementation(method, imp_implementationWithBlock(replacement))
++    }
++
++    static func shouldDeliver(_ request: UNNotificationRequest, now: Date = Date()) -> Bool {
++        if request.trigger?.repeats == true { return true }
++        let fire = (request.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate()
++            ?? (request.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate()
++        return AlertsMuteStore().shouldDeliver(identifier: request.identifier, fireDate: fire, now: now)
++    }
++
++    /// À la coupure : retire les notifications déjà programmées qui tomberaient pendant la coupure (ex. « Loop n'a pas
++    /// bouclé depuis 20 min ») et celles déjà affichées, sauf hypo. Loop reprogramme les siennes à chaque boucle.
++    static func clearDuringMute() {
++        let center = UNUserNotificationCenter.current()
++        center.getPendingNotificationRequests { requests in
++            let ids = requests.filter { !shouldDeliver($0) }.map(\.identifier)
++            center.removePendingNotificationRequests(withIdentifiers: ids)
++        }
++        center.getDeliveredNotifications { notes in
++            let ids = notes.map(\.request.identifier).filter { !AlertsMuteStore.isKept($0) }
++            center.removeDeliveredNotifications(withIdentifiers: ids)
++        }
++    }
++}
 diff --git a/Loop/Extensions/DeviceDataManager+BolusEntryViewModelDelegate.swift b/Loop/Extensions/DeviceDataManager+BolusEntryViewModelDelegate.swift
 index 25173f92d8d70238193b6ac4396b8028b1718616..bec21d274c484e37a3df4e83bb925127c3876252 100644
 --- a/Loop/Extensions/DeviceDataManager+BolusEntryViewModelDelegate.swift
@@ -1410,7 +1465,7 @@ index 25173f92d8d70238193b6ac4396b8028b1718616..bec21d274c484e37a3df4e83bb925127
      var preferredGlucoseUnit: HKUnit {
          return displayGlucosePreference.unit
 diff --git a/Loop/Extensions/DiagnosticLog.swift b/Loop/Extensions/DiagnosticLog.swift
-index 92b1128430970d46aaad5d4fad2dd0888516c3fb..9fd2f734e765a26802131fc6957a7c8c6139b41d 100644
+index 92b1128430970d46aaad5d4fad2dd0888516c3fb..ea6444a61fd3c69ee30ccb9c5893140dad0575d3 100644
 --- a/Loop/Extensions/DiagnosticLog.swift
 +++ b/Loop/Extensions/DiagnosticLog.swift
 @@ -52,8 +52,18 @@ public class DiagnosticLog {
@@ -1426,9 +1481,9 @@ index 92b1128430970d46aaad5d4fad2dd0888516c3fb..9fd2f734e765a26802131fc6957a7c8c
          default:
 -            os_log(message, log: log, type: type, args)
 +            // Au-delà de 8 valeurs : jamais le tableau entier à os_log (il serait lu comme une seule valeur, les
-+            // autres seraient lues dans la mémoire voisine : plantage du 15-16/11/2026). Le texte du message est
-+            // public, les valeurs restent privées (données de santé).
-+            os_log("%{public}@ %{private}@", log: log, type: type, message.description,
++            // autres seraient lues dans la mémoire voisine : plantage du 15-16/11/2026). Le texte et les valeurs
++            // sont écrits à la suite, sans mise en forme.
++            os_log("%{public}@ %{public}@", log: log, type: type, message.description,
 +                   args.map { String(describing: $0) }.joined(separator: " | "))
          }
  
@@ -1761,12 +1816,39 @@ index e6a2f9b9f086a8e48dde8a5f708ee79869b3d488..537eaca12012eaa87f1aea26948a1820
  	<key>com.apple.security.application-groups</key>
  	<array>
  		<string>$(APP_GROUP_IDENTIFIER)</string>
+diff --git a/Loop/Managers/Alerts/AlertManager.swift b/Loop/Managers/Alerts/AlertManager.swift
+index 50b99666e2bcca55ee4cf61e2676b64e2d7f21c7..e8e88f557b52ee5e9ca716541c7f5d4f5cbec281 100644
+--- a/Loop/Managers/Alerts/AlertManager.swift
++++ b/Loop/Managers/Alerts/AlertManager.swift
+@@ -96,6 +96,12 @@ public final class AlertManager {
+             }
+             .store(in: &cancellables)
+ 
++        // Loop v4 (04/12/2026) : pompe suspendue, les alertes « Échec de Loop » déjà prévues sont refaites avec la cause.
++        NotificationCenter.default.publisher(for: .LoopV4FailureCauseChanged)
++            .receive(on: DispatchQueue.main)
++            .sink { [weak self] _ in self?.rescheduleLoopNotRunningNotifications() }
++            .store(in: &cancellables)
++
+         alertMuter.$configuration
+             .removeDuplicates()
+             .receive(on: RunLoop.main)
+@@ -193,6 +199,9 @@ public final class AlertManager {
+             if let failureIntervalString = formatter.string(from: warningInterval)?.localizedLowercase {
+                 notificationContent.body = String(format: NSLocalizedString("Loop has not completed successfully in %@", comment: "The notification alert describing a long-lasting loop failure. The substitution parameter is the time interval since the last loop"), failureIntervalString)
+             }
++            if let cause = LoopDataManager.v4FailureCause.value {
++                notificationContent.body += (notificationContent.body.isEmpty ? "" : "\n") + cause
++            }
+ 
+             notificationContent.title = NSLocalizedString("Loop Failure", comment: "The notification title for a loop failure")
+             let shouldMuteAlert = alertMuter.shouldMuteAlert(scheduledAt: timeUntilNotification)
 diff --git a/Loop/Managers/BolusProposalCenter.swift b/Loop/Managers/BolusProposalCenter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5514d551a
+index 0000000000000000000000000000000000000000..598c8b3afa9a2b5eb48868bf473d83d11e31af4d
 --- /dev/null
 +++ b/Loop/Managers/BolusProposalCenter.swift
-@@ -0,0 +1,1118 @@
+@@ -0,0 +1,1295 @@
 +//
 +//  BolusProposalCenter.swift
 +//  Loop
@@ -1818,7 +1900,15 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +    enum Action: String {
 +        case validate = "loopv4.bolus.validate"
 +        case refuse = "loopv4.bolus.refuse"
++        /// « Modifier » (01/12/2026) : l'écran Bolus s'ouvre avec la dose proposée, à ajuster.
++        case modify = "loopv4.bolus.modify"
 +    }
++
++    /// Dose de repas bloquée par un verrou contournable : « Envoyer quand même », « Changer la dose », « Ne rien envoyer ».
++    static let lockedCategoryIdentifier = "loopv4.bolusProposal.locked"
++
++    /// Ouvre l'écran Bolus de Loop avec cette dose (branché par Gluciprote au lancement).
++    var presentBolusEditor: ((Double) -> Void)?
 +
 +    /// « Valider » ouvre Loop et demande le déverrouillage ; « Refuser » se fait sans ouvrir Loop.
 +    static var categories: [UNNotificationCategory] {
@@ -1829,12 +1919,28 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +        let stop = UNNotificationAction(identifier: AutoMealAction.stop.rawValue, title: "Je ne mange pas / plus tard",
 +                                        options: [.destructive])
 +        let resume = UNNotificationAction(identifier: AutoMealAction.resume.rawValue, title: "Je vais manger",
++                                          options: [.authenticationRequired])
++        // « Envoyer le reste » (04/12/2026) : repas habituel, plus petit ou plus gros, sans ouvrir Loop (Face ID).
++        let remainder = UNNotificationAction(identifier: AutoMealAction.remainderUsual.rawValue, title: "Envoyer le reste",
++                                             options: [.authenticationRequired])
++        let smaller = UNNotificationAction(identifier: AutoMealAction.remainderSmaller.rawValue,
++                                           title: "Reste : repas plus petit", options: [.authenticationRequired])
++        let larger = UNNotificationAction(identifier: AutoMealAction.remainderLarger.rawValue,
++                                          title: "Reste : repas plus gros", options: [.authenticationRequired])
++        let modify = UNNotificationAction(identifier: Action.modify.rawValue, title: "Modifier la dose",
 +                                          options: [.foreground, .authenticationRequired])
-+        return [UNNotificationCategory(identifier: categoryIdentifier, actions: [validate, refuse],
++        let sendAnyway = UNNotificationAction(identifier: Action.validate.rawValue, title: "Envoyer quand même",
++                                              options: [.foreground, .authenticationRequired])
++        let changeDose = UNNotificationAction(identifier: Action.modify.rawValue, title: "Changer la dose",
++                                              options: [.foreground, .authenticationRequired])
++        let sendNothing = UNNotificationAction(identifier: Action.refuse.rawValue, title: "Ne rien envoyer", options: [.destructive])
++        return [UNNotificationCategory(identifier: categoryIdentifier, actions: [validate, modify, refuse],
 +                                       intentIdentifiers: [], options: []),
-+                UNNotificationCategory(identifier: autoMealCategoryIdentifier, actions: [stop],
++                UNNotificationCategory(identifier: lockedCategoryIdentifier, actions: [sendAnyway, changeDose, sendNothing],
 +                                       intentIdentifiers: [], options: []),
-+                UNNotificationCategory(identifier: autoMealStoppedCategoryIdentifier, actions: [resume],
++                UNNotificationCategory(identifier: autoMealCategoryIdentifier, actions: [remainder, smaller, larger, stop],
++                                       intentIdentifiers: [], options: []),
++                UNNotificationCategory(identifier: autoMealStoppedCategoryIdentifier, actions: [resume, smaller, larger],
 +                                       intentIdentifiers: [], options: [])]
 +    }
 +
@@ -1845,9 +1951,12 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +    enum AutoMealAction: String {
 +        case stop = "loopv4.autoMeal.stop"
 +        case resume = "loopv4.autoMeal.resume"
++        case remainderUsual = "loopv4.autoMeal.remainder.usual"
++        case remainderSmaller = "loopv4.autoMeal.remainder.smaller"
++        case remainderLarger = "loopv4.autoMeal.remainder.larger"
 +    }
 +
-+    /// Envoi automatique : correction (fermée, > 230 après un repas) ou partie d'un repas automatique.
++    /// Envoi automatique : correction (fermée, 210 ou plus) ou partie d'un repas automatique.
 +    enum AutoSendKind {
 +        case correction
 +        case meal
@@ -1884,6 +1993,8 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +        var lastBlockedKey: String?
 +        /// Dernière suggestion (notification d'information) : la suivante attend 30 min (60 min la nuit).
 +        var lastSuggestion: Date?
++        /// Dernière correction automatique (fermée, 210 ou plus) : la suivante attend 15 min.
++        var lastAutomaticCorrection: Date?
 +        /// Repas automatique en cours ou dernier terminé (29/11/2026).
 +        var autoMeal: AutoMealEpisode?
 +        /// Semi-fermée : proposition en attente qui est une partie du repas automatique.
@@ -2031,15 +2142,31 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +                                                         correction: correction, source: source,
 +                                                         habitMeal: AutomaticAlgorithmStore().algorithm == .custom)
 +            else { return true }
-+            // Boucle fermée (28/11/2026) : suggestion, proposition ou correction automatique selon la nuit, le
-+            // dernier repas et la glycémie. Une suggestion de nuit ignore le seul verrou « nuit » (tous les autres
-+            // restent revérifiés).
++            // Boucle fermée (30/11/2026) : de 6 h à minuit, sous 190 suggestion, de 190 à 209 proposition, 210 ou plus
++            // envoi automatique (glycémie prévue dans 30 min encore au-dessus de 180) ; la nuit, suggestion. Une
++            // suggestion de nuit ignore le seul verrou « nuit » (tous les autres restent revérifiés).
 +            let clock = Date()
-+            let tier: ClosedCorrectionPolicy.Tier = proposal.kind == .correction
++            var tier: ClosedCorrectionPolicy.Tier = proposal.kind == .correction
 +                ? ClosedCorrectionPolicy.tier(mode: mode, glucose: decision.glucose,
-+                                              lastMeal: ClosedCorrectionPolicy.lastMeal(realInput.meals, now: clock),
++                                              predicted30: ClosedCorrectionPolicy.predicted30(realInput.predicted, now: decision.date),
 +                                              now: clock, timeZone: realInput.timeZone)
 +                : .propose
++            // Dose automatique : entière après un repas (5 U au plus), 40 % hors repas (2 U au plus), jamais de quoi
++            // descendre sous 110 ; 15 min au moins entre deux envois automatiques. Rien à envoyer : proposition.
++            var automaticUnits = 0.0
++            if tier == .automatic {
++                let lastAuto = state.lastAutomaticCorrection
++                if let lastAuto, clock >= lastAuto, clock.timeIntervalSince(lastAuto) < ClosedCorrectionPolicy.automaticSpacing {
++                    return true
++                }
++                automaticUnits = ClosedCorrectionPolicy.automaticUnits(
++                    correction: proposal.units,
++                    inMealWindow: ClosedCorrectionPolicy.inMealWindow(lastMeal: ClosedCorrectionPolicy.lastMeal(realInput.meals, now: clock),
++                                                                      now: clock),
++                    glucose: decision.glucose ?? 0, sensitivity: realInput.therapy.sensitivity,
++                    insulinOnBoard: realInput.insulinOnBoard)
++                if automaticUnits < 0.05 { tier = .propose }
++            }
 +            if tier == .suggest {
 +                if realRefusal(now: now, units: proposal.units, ignoring: [.night]) == nil {
 +                    suggest(proposal, night: NightWindow.contains(clock, timeZone: realInput.timeZone), now: clock)
@@ -2053,18 +2180,20 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +                            mode: mode, simulated: proposal.simulated, now: now)
 +                return true
 +            }
-+            // Envoi automatique seulement si le verrou global le permet ; sinon la dose est proposée à valider.
-+            if tier == .automatic, AutomaticBolus.allowed, !proposal.simulated, let autoSender {
-+                // Retirée AVANT l'envoi, comme une dose validée : rien n'est reproposé pendant 30 min, et rien d'autre
++            if tier == .automatic, !proposal.simulated, let autoSender {
++                // Retirée AVANT l'envoi, comme une dose validée : rien n'est reproposé pendant 15 min, et rien d'autre
 +                // pendant 3 h tant que la pompe n'a pas confirmé.
++                var proposal = proposal
++                proposal.units = automaticUnits
 +                update {
 +                    $0.pending = nil
-+                    $0.quietUntil = clock.addingTimeInterval(BolusProposals.quietAfterRefusal)
++                    $0.lastAutomaticCorrection = clock
++                    $0.quietUntil = clock.addingTimeInterval(ClosedCorrectionPolicy.automaticSpacing)
 +                    $0.lastSendAt = clock
 +                    $0.lastSendNothingSent = false
 +                    $0.lastSendDelivered = false
 +                }
-+                autoSender(proposal, proposal.units, .correction)
++                autoSender(proposal, automaticUnits, .correction)
 +                return true
 +            }
 +            update { $0.pending = proposal }
@@ -2134,7 +2263,15 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +                                                         glucose: latestDecision?.glucose, reason: waiting.reason,
 +                                                         mode: mode, simulated: !pumpPiloted, now: now,
 +                                                         mealTime: waiting.mealTime ?? waiting.date) else { return }
++        var proposalToAnnounce = proposal
 +        if let why = realRefusal(now: now, units: proposal.units, kind: .enteredMeal) {
++            // 01/12/2026 : verrous contournables seulement (pas la pompe incertaine, ni un bolus en cours, ni la nuit) :
++            // la dose est proposée quand même, verrous nommés avec leurs valeurs, à accepter explicitement.
++            if let override = mealLockOverride(now: now, units: proposal.units) {
++                proposalToAnnounce.overriddenLocks = override.locks
++                proposalToAnnounce.lockDetails = override.details
++                proposalToAnnounce.reason = "⚠️ Verrou : \(override.details). " + proposal.reason
++            } else {
 +            // Bloquée : alerte tout de suite (une fois par dose), et retentée à chaque boucle pendant 30 min.
 +            if waiting.warned != true {
 +                warnBlocked(units: proposal.units, why: why, reason: waiting.reason, isMeal: true, mode: mode,
@@ -2142,6 +2279,7 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +                update { $0.waitingMeal?.warned = true }
 +            }
 +            return
++            }
 +        }
 +        // Une proposition en cours (correction, ou dose de repas précédente) est remplacée.
 +        if let current = state.pending {
@@ -2149,9 +2287,9 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +        }
 +        update {
 +            $0.waitingMeal = nil
-+            $0.pending = proposal
++            $0.pending = proposalToAnnounce
 +        }
-+        announce(proposal)
++        announce(proposalToAnnounce)
 +    }
 +
 +    /// Proposition en attente, à chaque boucle : retirée si la situation ne la permet plus, baissée si la correction
@@ -2172,7 +2310,8 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +            warnBlocked(units: proposal.units, why: why + ".", reason: proposal.reason, isMeal: proposal.kind != .correction,
 +                        mode: proposal.mode, simulated: proposal.simulated, now: now, since: proposal.date, logged: true)
 +        case .give(let units):
-+            if let why = realRefusal(now: now, units: units, kind: proposal.kind) {
++            if let why = realRefusal(now: now, units: units, kind: proposal.kind,
++                                     ignoring: Set(proposal.overriddenLocks ?? [])) {
 +                close(proposal, kind: .bolusWithdrawn, reason: why + " " + proposal.reason, now: now)
 +                warnBlocked(units: proposal.units, why: why, reason: proposal.reason, isMeal: proposal.kind != .correction,
 +                            mode: proposal.mode, simulated: proposal.simulated, now: now, since: proposal.date, logged: true)
@@ -2219,6 +2358,21 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +            return "Dose validée envoyée à \(LoopActionsText.time(sentAt)) (peut-être injectée) : rien d'autre pendant 3 h."
 +        }
 +        return nil
++    }
++
++    /// Dose de repas bloquée : peut-elle être proposée quand même (verrous contournables seulement) ? nil : non
++    /// (pompe incertaine, bolus en cours, nuit, plafond de 25 U, bolus récents illisibles…).
++    private func mealLockOverride(now: Date, units: Double) -> (locks: [SafetyLock], details: String)? {
++        dispatchPrecondition(condition: .onQueue(queue))
++        guard let input = latestRealInput, !input.bolusInProgress, input.pumpReachable, let liveReader else { return nil }
++        let read = liveReader(input.date, now)
++        guard let refreshed = LiveLocks.refreshedInput(input, now: now, bolusUnitsSince: read.bolusUnits,
++                                                       glucoseSince: read.glucose) else { return nil }
++        let locks = BolusProposals.blocking(LiveLocks.evaluate(refreshed).locks, for: .enteredMeal)
++        guard !locks.isEmpty, locks.allSatisfy({ SafetyLocks.overridableForMeals.contains($0) }) else { return nil }
++        // Tout le reste (plafond, bolus récents, dose peut-être déjà partie) doit passer.
++        guard realRefusal(now: now, units: units, kind: .enteredMeal, ignoring: Set(locks)) == nil else { return nil }
++        return (locks, SafetyLocks.describe(locks, input: refreshed))
 +    }
 +
 +    /// Causes techniques de blocage : signalées même pour une correction.
@@ -2277,6 +2431,12 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +                + proposal.reason
 +            : "À valider avant \(LoopActionsText.time(proposal.expires)) : Loop enverra la dose à la pompe. " + proposal.reason
 +        content.categoryIdentifier = Self.categoryIdentifier
++        if let details = proposal.lockDetails, !(proposal.overriddenLocks ?? []).isEmpty, !proposal.simulated {
++            content.title = "⚠️ Verrou de sécurité · " + proposal.title
++            content.body = "\(details). Loop n'envoie la dose que si tu l'acceptes : « Envoyer quand même », « Changer la dose » ou « Ne rien envoyer ». "
++                + proposal.reason
++            content.categoryIdentifier = Self.lockedCategoryIdentifier
++        }
 +        content.userInfo = [Self.proposalIDKey: proposal.id.uuidString]
 +        content.sound = .default
 +        content.interruptionLevel = .timeSensitive
@@ -2351,7 +2511,8 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +            close(proposal, kind: .bolusWithdrawn, reason: why + ". " + proposal.reason, now: now)
 +            return .refused(why + ".")
 +        case .give(let units):
-+            if let why = realRefusal(now: now, units: units, kind: proposal.kind) {
++            if let why = realRefusal(now: now, units: units, kind: proposal.kind,
++                                     ignoring: Set(proposal.overriddenLocks ?? [])) {
 +                close(proposal, kind: .bolusWithdrawn, reason: why + " " + proposal.reason, now: now)
 +                return .refused(why)
 +            }
@@ -2442,7 +2603,7 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +                kind = .bolusWithdrawn
 +                reason = "Pas envoyée : " + why + " "
 +            }
-+            let prefix = automatic == .correction ? "Correction automatique (fermée, plus de 230 dans les 2 h après un repas). " : ""
++            let prefix = automatic == .correction ? "Correction automatique (fermée, glycémie de 210 ou plus). " : ""
 +            LoopActionLog.shared.append([LoopAction(date: now, kind: kind, mode: proposal.mode, simulated: false, units: units,
 +                                                    glucose: proposal.glucose, reason: prefix + reason + proposal.reason)], now: now)
 +            switch automatic {
@@ -2513,14 +2674,24 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +                    resumeAutoMeal(now: Date())
 +                    DispatchQueue.main.async(execute: completion)
 +                }
++            case AutoMealAction.remainderUsual.rawValue, AutoMealAction.remainderSmaller.rawValue,
++                 AutoMealAction.remainderLarger.rawValue:
++                let size: AutoMealSize = response.actionIdentifier == AutoMealAction.remainderSmaller.rawValue ? .smaller
++                    : response.actionIdentifier == AutoMealAction.remainderLarger.rawValue ? .larger : .usual
++                sendAutoMealRemainder(size: size, carbs: nil) { message, ok in
++                    if !ok { self.notifyRemainderRefused(message) }
++                    completion()
++                }
 +            default:
 +                completion()
 +            }
 +            return true
 +        }
-+        guard content.categoryIdentifier == Self.categoryIdentifier,
++        guard content.categoryIdentifier == Self.categoryIdentifier || content.categoryIdentifier == Self.lockedCategoryIdentifier,
 +              let id = (content.userInfo[Self.proposalIDKey] as? String).flatMap(UUID.init(uuidString:)) else { return false }
 +        switch response.actionIdentifier {
++        case Action.modify.rawValue:
++            modify(id) { DispatchQueue.main.async(execute: completion) }
 +        case Action.refuse.rawValue:
 +            refuse(id) { DispatchQueue.main.async(execute: completion) }
 +        case Action.validate.rawValue:
@@ -2536,6 +2707,25 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +            completion()
 +        }
 +        return true
++    }
++
++    /// « Modifier » / « Changer la dose » : la proposition est retirée et l'écran Bolus s'ouvre avec sa dose. Le bolus
++    /// fait dans cet écran est un bolus ordinaire (Face ID, plafond de 25 U), rattaché au repas par Gluciprote.
++    func modify(_ id: UUID, completion: (() -> Void)? = nil) {
++        queue.async { [self] in
++            guard let proposal = state.pending, proposal.id == id else {
++                DispatchQueue.main.async { completion?() }
++                return
++            }
++            let now = Date()
++            close(proposal, kind: .bolusWithdrawn, reason: "Modifiée : dose choisie dans l'écran Bolus. " + proposal.reason,
++                  now: now)
++            let units = proposal.units
++            DispatchQueue.main.async { [self] in
++                presentBolusEditor?(units)
++                completion?()
++            }
++        }
 +    }
 +
 +    /// Validation demandée depuis la notification et pas encore traitée (écran principal ouvert après coup).
@@ -2616,6 +2806,15 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +
 +extension BolusProposalCenter {
 +    static let autoMealReasonPrefix = "Repas automatique"
++
++    /// Unités envoyées par un repas automatique commencé il y a moins de 3 h (nil : aucun).
++    func recentAutoMealSentUnits(now: Date = Date()) -> Double? {
++        queue.sync {
++            guard let episode = state.autoMeal, now.timeIntervalSince(episode.start) < 3 * 3600,
++                  episode.sentUnits > 0 else { return nil }
++            return episode.sentUnits
++        }
++    }
 +
 +    /// Pont Gluciprote : le repas automatique peut-il être pris en charge maintenant ?
 +    func automaticMealAvailable(now: Date = Date()) -> Bool {
@@ -2700,7 +2899,7 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +    }
 +
 +    /// Une partie : envoyée (fermée) ou proposée à valider (semi-fermée), après revérification.
-+    fileprivate func autoMealSend(_ units: Double, mode: LoopMode, now: Date, resumed: Bool = false) {
++    fileprivate func autoMealSend(_ units: Double, mode: LoopMode, now: Date, resumed: Bool = false, label: String? = nil) {
 +        guard let episode = state.autoMeal, episode.isActive || resumed else { return }
 +        if let why = autoMealRefusal(now: now, units: units) {
 +            // Bloquée : on réessaie aux boucles suivantes ; annoncé une fois par 30 min.
@@ -2715,14 +2914,12 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +            return
 +        }
 +        let part = episode.parts + 1
-+        let partText = resumed ? "reste (« Je vais manger »)" : (part == 1 ? "1re partie" : "\(part)e partie")
++        let partText = label ?? (resumed ? "reste (« Je vais manger »)" : (part == 1 ? "1re partie" : "\(part)e partie"))
 +        let proposal = BolusProposal(date: now, kind: .enteredMeal, units: units, glucose: latestDecisionGlucose,
 +                                     reason: "\(Self.autoMealReasonPrefix), \(partText) : \(LoopActionsText.number(units)) U sur \(LoopActionsText.number(episode.estimatedUnits)) U estimés pour le \(episode.moment.frenchLabel.lowercased()).",
 +                                     mode: mode, simulated: false,
 +                                     validUntil: now.addingTimeInterval(AutoMealDosing.stepSpacing))
-+        // Envoi direct seulement en fermée ET si le verrou global le permet. « Je vais manger » ne vaut plus validation :
-+        // la dose est proposée et passe par la confirmation habituelle (Face ID).
-+        if mode == .closed && AutomaticBolus.allowed {
++        if mode == .closed || resumed {
 +            guard let sender = autoSenderForMeals else { return }
 +            updateForMeals {
 +                $0.quietUntil = now.addingTimeInterval(BolusProposals.quietAfterRefusal)
@@ -2793,6 +2990,68 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +        if state.autoMeal?.isActive == true { endAutoMeal(.complete, now: now, silent: true) }
 +    }
 +
++    // MARK: « Envoyer le reste » (validé par Caroline le 01/12/2026)
++
++    /// Repas automatique dont le reste peut être envoyé : commencé il y a moins de 3 h, pas clos par un repas saisi,
++    /// un bolus de l'utilisateur ou un reste déjà envoyé. nil sinon. Lu depuis le fil principal (carte de Loop).
++    func autoMealRemainderContext(now: Date = Date()) -> (context: AutoMealRemainderContext, active: Bool)? {
++        queue.sync { remainderContextOnQueue(now: now) }
++    }
++
++    private func remainderContextOnQueue(now: Date) -> (context: AutoMealRemainderContext, active: Bool)? {
++        guard let episode = state.autoMeal, now.timeIntervalSince(episode.start) < 3 * 3600,
++              ![.mealEntered, .userBolus, .remainderSent].contains(episode.endReason),
++              let input = latestRealInputForMeals else { return nil }
++        if let last = ClosedCorrectionPolicy.lastMeal(input.meals, now: now), last > episode.start.addingTimeInterval(-60) {
++            return nil
++        }
++        let context = AutoMealRemainderContext(moment: episode.moment, estimatedUnits: episode.estimatedUnits,
++                                               sentUnits: episode.sentUnits, carbRatio: input.therapy.carbRatio,
++                                               sensitivity: input.therapy.sensitivity, target: input.therapy.target,
++                                               glucose: latestGlucoseForMeals(input), insulinOnBoard: input.insulinOnBoard)
++        return (context, episode.isActive)
++    }
++
++    /// Envoie le reste (fermée et semi-fermée : le geste vaut validation), mêmes verrous qu'une partie, puis clôt
++    /// le repas automatique : plus rien d'automatique pour ce repas. `completion` sur le fil principal.
++    func sendAutoMealRemainder(size: AutoMealSize, carbs: Double?, now: Date = Date(),
++                               completion: @escaping (_ message: String, _ ok: Bool) -> Void) {
++        queue.async { [self] in
++            func finish(_ message: String, _ ok: Bool) { DispatchQueue.main.async { completion(message, ok) } }
++            guard let (context, _) = remainderContextOnQueue(now: now) else {
++                return finish("Plus de repas automatique en cours (ou repas déjà saisi) : passe par Gluciprote ou le bouton Bolus.", false)
++            }
++            let remainder = AutoMealRemainder.make(context, size: size, carbs: carbs)
++            guard remainder.units > 0 else {
++                return finish("Rien à envoyer. " + remainder.explanation, false)
++            }
++            if let why = autoMealRefusal(now: now, units: remainder.units) {
++                return finish("Reste non envoyé : " + why, false)
++            }
++            guard autoSenderForMeals != nil else {
++                return finish("Reste non envoyé : Loop ne pilote pas la pompe en ce moment.", false)
++            }
++            // L'estimation corrigée devient la dose du repas (journal), puis le reste part.
++            updateForMeals {
++                $0.autoMeal?.estimatedUnits = remainder.mealUnits
++                $0.autoMeal?.ended = nil
++                $0.autoMeal?.endReason = nil
++            }
++            let what = carbs.map { "\(LoopActionsText.number($0.rounded())) g estimés" } ?? "repas \(size.label.lowercased())"
++            autoMealSend(remainder.units, mode: LoopModeStore().mode, now: now, resumed: true,
++                         label: "reste demandé (\(what))")
++            if state.autoMeal?.isActive == true { endAutoMeal(.remainderSent, now: now, silent: true) }
++            finish("Envoi de \(LoopActionsText.number(remainder.units)) U pour le reste du repas : la notification de Loop confirme la réception par la pompe. " + remainder.explanation, true)
++        }
++    }
++
++    /// Reste refusé depuis la notification : la raison est dite.
++    fileprivate func notifyRemainderRefused(_ message: String) {
++        queue.async { [self] in
++            notifyAutoMeal(title: "Reste non envoyé", body: message, stopped: false, withStop: false)
++        }
++    }
++
 +    fileprivate func endAutoMeal(_ reason: AutoMealDosing.EndReason, now: Date, detail: String? = nil, silent: Bool = false) {
 +        guard let episode = state.autoMeal, episode.isActive else { return }
 +        updateForMeals {
@@ -2822,7 +3081,7 @@ index 0000000000000000000000000000000000000000..b2c76da9c5d1a5eab4a98b737e6376b5
 +                           stopped: true)
 +        case .userBolus:
 +            notifyAutoMeal(title: "\(label) : tu as fait un bolus", body: "Loop arrête l'envoi automatique de ce repas (\(sent) U envoyés par Loop).", stopped: false)
-+        case .mealEntered:
++        case .mealEntered, .remainderSent:
 +            break
 +        case .refused:
 +            notifyAutoMeal(title: "\(label) : repas automatique arrêté",
@@ -2949,7 +3208,7 @@ index 86b17f625b5334f615fd8b6e3820d0f3bbc28671..4871051d9ac9ad16ba1ed1552ff7cfc0
      }
  }
 diff --git a/Loop/Managers/DeviceDataManager.swift b/Loop/Managers/DeviceDataManager.swift
-index 09ee0c11db2c04bb70745d4b0d35e30933e816af..2409d1c91f6301081ad48dc21694d0135292ea67 100644
+index 09ee0c11db2c04bb70745d4b0d35e30933e816af..b501030f211e118363228193d2c53763a24474e0 100644
 --- a/Loop/Managers/DeviceDataManager.swift
 +++ b/Loop/Managers/DeviceDataManager.swift
 @@ -9,6 +9,7 @@
@@ -3156,7 +3415,7 @@ index 09ee0c11db2c04bb70745d4b0d35e30933e816af..2409d1c91f6301081ad48dc21694d013
          loopManager.addReservoirValue(units, at: date) { (result) in
              switch result {
              case .failure(let error):
-@@ -1403,7 +1455,61 @@ extension DeviceDataManager {
+@@ -1403,7 +1455,55 @@ extension DeviceDataManager {
  }
  
  // MARK: - LoopDataManagerDelegate
@@ -3164,7 +3423,7 @@ index 09ee0c11db2c04bb70745d4b0d35e30933e816af..2409d1c91f6301081ad48dc21694d013
 +
 +extension DeviceDataManager {
 +    /// Correction automatique décidée par `BolusProposalCenter` (`ClosedCorrectionPolicy` : boucle fermée, plus de
-+    /// 230 mg/dL dans les 2 h après un repas, hors nuit ; verrous, 5 U au plus et 25 U sur 3 h déjà revérifiés).
++    /// 210 mg/dL ou plus, hors nuit ; verrous, 5 U au plus et 25 U sur 3 h déjà revérifiés), ou partie d'un repas automatique.
 +    /// Mêmes contrôles de dernière seconde que l'envoi d'une dose validée (aucun bolus en cours ni demandé, dose sous
 +    /// le bolus maximum de Loop), puis envoi par le chemin de l'écran Bolus, marqué automatique.
 +    fileprivate func v4RegisterAutomaticCorrectionSender() {
@@ -3172,12 +3431,6 @@ index 09ee0c11db2c04bb70745d4b0d35e30933e816af..2409d1c91f6301081ad48dc21694d013
 +            DispatchQueue.main.async {
 +                guard let self else {
 +                    return BolusProposalCenter.shared.sent(proposal, units: units, outcome: .notSent("Loop indisponible."),
-+                                                           automatic: kind)
-+                }
-+                // Dernière barrière, quel que soit l'appelant : aucun bolus automatique si le verrou global est fermé.
-+                guard AutomaticBolus.allowed else {
-+                    return BolusProposalCenter.shared.sent(proposal, units: units,
-+                                                           outcome: .notSent("bolus automatiques interdits : dose à valider par l'utilisateur."),
 +                                                           automatic: kind)
 +                }
 +                let bolusIdle: Bool = {
@@ -3218,7 +3471,7 @@ index 09ee0c11db2c04bb70745d4b0d35e30933e816af..2409d1c91f6301081ad48dc21694d013
      func roundBasalRate(unitsPerHour: Double) -> Double {
          guard let pumpManager = pumpManager else {
              return unitsPerHour
-@@ -1442,6 +1548,12 @@ extension DeviceDataManager: LoopDataManagerDelegate {
+@@ -1442,6 +1542,12 @@ extension DeviceDataManager: LoopDataManagerDelegate {
              return
          }
  
@@ -3231,7 +3484,7 @@ index 09ee0c11db2c04bb70745d4b0d35e30933e816af..2409d1c91f6301081ad48dc21694d013
          log.default("LoopManager did recommend dose: %{public}@", String(describing: automaticDose.recommendation))
  
          crashRecoveryManager.dosingStarted(dose: automaticDose.recommendation)
-@@ -1453,6 +1565,12 @@ extension DeviceDataManager: LoopDataManagerDelegate {
+@@ -1453,6 +1559,12 @@ extension DeviceDataManager: LoopDataManagerDelegate {
  
  }
  
@@ -3244,7 +3497,7 @@ index 09ee0c11db2c04bb70745d4b0d35e30933e816af..2409d1c91f6301081ad48dc21694d013
  extension Notification.Name {
      static let PumpManagerChanged = Notification.Name(rawValue:  "com.loopKit.notification.PumpManagerChanged")
      static let CGMManagerChanged = Notification.Name(rawValue:  "com.loopKit.notification.CGMManagerChanged")
-@@ -1645,7 +1763,16 @@ extension DeviceDataManager : RemoteDataServicesManagerDelegate {
+@@ -1645,7 +1757,16 @@ extension DeviceDataManager : RemoteDataServicesManagerDelegate {
  extension DeviceDataManager: TherapySettingsViewModelDelegate {
      
      func syncBasalRateSchedule(items: [RepeatingScheduleValue<Double>], completion: @escaping (Swift.Result<BasalRateSchedule, Error>) -> Void) {
@@ -3262,7 +3515,7 @@ index 09ee0c11db2c04bb70745d4b0d35e30933e816af..2409d1c91f6301081ad48dc21694d013
      }
      
      func syncDeliveryLimits(deliveryLimits: DeliveryLimits, completion: @escaping (Swift.Result<DeliveryLimits, Error>) -> Void) {
-@@ -1653,7 +1780,7 @@ extension DeviceDataManager: TherapySettingsViewModelDelegate {
+@@ -1653,7 +1774,7 @@ extension DeviceDataManager: TherapySettingsViewModelDelegate {
          loopManager.maxTempBasalSavePreflight(unitsPerHour: deliveryLimits.maximumBasalRate?.doubleValue(for: .internationalUnitsPerHour)) { [weak self] error in
              if let error = error {
                  completion(.failure(CancelTempBasalFailedError(reason: error)))
@@ -3271,7 +3524,7 @@ index 09ee0c11db2c04bb70745d4b0d35e30933e816af..2409d1c91f6301081ad48dc21694d013
                  pumpManager.syncDeliveryLimits(limits: deliveryLimits, completion: completion)
              } else {
                  completion(.success(deliveryLimits))
-@@ -1678,12 +1805,18 @@ extension DeviceDataManager: TherapySettingsViewModelDelegate {
+@@ -1678,12 +1799,18 @@ extension DeviceDataManager: TherapySettingsViewModelDelegate {
      }
      
      func pumpSupportedIncrements() -> PumpSupportedIncrements? {
@@ -4645,10 +4898,10 @@ index 0000000000000000000000000000000000000000..dea45cd577f16122356e05f6a16ccb40
 +}
 diff --git a/Loop/Managers/GlucoprotLoopConnector.swift b/Loop/Managers/GlucoprotLoopConnector.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..4574adb31bc8f52d594b3d2c0f65e3eaf097c111
+index 0000000000000000000000000000000000000000..8fafaffb4f14d6103030a778bd30be9beb66f703
 --- /dev/null
 +++ b/Loop/Managers/GlucoprotLoopConnector.swift
-@@ -0,0 +1,1490 @@
+@@ -0,0 +1,1607 @@
 +//
 +//  GlucoprotLoopConnector.swift
 +//  Loop
@@ -4665,6 +4918,7 @@ index 0000000000000000000000000000000000000000..4574adb31bc8f52d594b3d2c0f65e3ea
 +import LoopCore
 +import GlucoprotKit
 +import LoopV4Kit
++import LocalAuthentication
 +
 +@MainActor
 +final class GlucoprotLoopConnector: GlucoprotLoopBridge {
@@ -4683,6 +4937,37 @@ index 0000000000000000000000000000000000000000..4574adb31bc8f52d594b3d2c0f65e3ea
 +                  LoopDataManager.LoopUpdateContext(rawValue: raw) == .preferences else { return }
 +            MainActor.assumeIsolated { self?.onTherapyChange?() }
 +        }
++        // « Modifier » une dose proposée (01/12/2026) : l'écran Bolus s'ouvre avec cette dose.
++        BolusProposalCenter.shared.presentBolusEditor = { [weak self] units in
++            MainActor.assumeIsolated { self?.presentBolusEditor(units: units) }
++        }
++    }
++
++    /// Écran Bolus de Loop, dose préremplie (proposition modifiée). Bolus ordinaire : Face ID, plafond de 25 U.
++    func presentBolusEditor(units: Double) {
++        let viewModel = BolusEntryViewModel(delegate: deviceManager, screenWidth: UIScreen.main.bounds.width)
++        viewModel.analyticsServicesManager = deviceManager.analyticsServicesManager
++        viewModel.presetBolus = units
++        if let sent = BolusProposalCenter.shared.recentAutoMealSentUnits(), sent > 0 {
++            viewModel.v4AutoMealSent = sent
++            viewModel.v4AutoMealCap = units
++        }
++        Task { @MainActor in
++            await viewModel.generateRecommendationAndStartObserving()
++        }
++        let hostingController = DismissibleHostingController(
++            content: BolusEntryView(viewModel: viewModel)
++                .environmentObject(deviceManager.displayGlucosePreference)
++        )
++        let navigationController = UINavigationController(rootViewController: hostingController)
++        hostingController.navigationItem.leftBarButtonItem = UIBarButtonItem(
++            title: NSLocalizedString("Cancel", comment: ""),
++            primaryAction: UIAction { [weak navigationController] _ in
++                navigationController?.dismiss(animated: true)
++            }
++        )
++        presenter?.present(navigationController, animated: true)
++        deviceManager.analyticsServicesManager.didDisplayBolusScreen()
 +    }
 +
 +    /// Loop v4 : un connecteur est créé à chaque « Appliquer » ; son observateur part avec lui.
@@ -4710,7 +4995,7 @@ index 0000000000000000000000000000000000000000..4574adb31bc8f52d594b3d2c0f65e3ea
 +        return isPumpConfigured ? "Connectée" : "Sans données (pas de patch ?)"
 +    }
 +
-+    func presentBolus(carbs: Double, bolus: Double, date: Date, foodType: String,
++    func presentBolus(carbs: Double, bolus: Double, date: Date, foodType: String, detail: String?,
 +                      completion: @escaping @MainActor (_ bolus: Double?, _ carbEntryID: UUID?) -> Void) {
 +        // Repas selon le mode, quand Loop pilote vraiment la pompe (décision de Caroline du 13/11/2026) :
 +        // - ouverte (ou pompe sur le PDM) : glucides + dose de Gluciprote, validée dans l'écran Bolus (inchangé) ;
@@ -4743,6 +5028,14 @@ index 0000000000000000000000000000000000000000..4574adb31bc8f52d594b3d2c0f65e3ea
 +        )
 +        viewModel.analyticsServicesManager = deviceManager.analyticsServicesManager
 +        viewModel.presetBolus = bolus
++        // Repas automatique de moins de 3 h qui a déjà envoyé de l'insuline : avertissement rouge, et la dose ne peut
++        // pas dépasser le calcul de Gluciprote (insuline active déduite), 30/11/2026.
++        if let sent = BolusProposalCenter.shared.recentAutoMealSentUnits(), sent > 0 {
++            viewModel.v4AutoMealSent = sent
++            viewModel.v4AutoMealCap = max(0, bolus)
++            viewModel.v4AutoMealDetail = detail
++            viewModel.presetBolus = max(0, bolus)
++        }
 +        Task { @MainActor in
 +            await viewModel.generateRecommendationAndStartObserving()
 +        }
@@ -4778,7 +5071,41 @@ index 0000000000000000000000000000000000000000..4574adb31bc8f52d594b3d2c0f65e3ea
 +    }
 +
 +    /// Repas automatique (29/11/2026) : fermée ou semi-fermée, pompe pilotée par Loop, de 6 h à minuit.
++    /// Unités envoyées par un repas automatique récent : rappel dans l'écran Repas de Gluciprote (01/12/2026).
++    var recentAutomaticMealUnits: Double? {
++        BolusProposalCenter.shared.recentAutoMealSentUnits()
++    }
++
 +    var automaticMealDosing: Bool { BolusProposalCenter.shared.automaticMealAvailable() }
++
++    /// Bouton « Alertes » repris dans Configuration de Gluciprote (04/12/2026), même réglage que dans Loop.
++    var alertsMuteStatus: String? { AlertsMuteStore().mutedUntil().map { AlertsMuteStore.statusText(until: $0) } }
++    var alertsMuteChoices: [(id: String, label: String)] { AlertsMuteDuration.allCases.map { ($0.rawValue, $0.label) } }
++    func muteAlerts(choice: String) {
++        guard let duration = AlertsMuteDuration(rawValue: choice) else { return }
++        AlertsMuteStore().mute(duration)
++        AlertsMuteFilter.clearDuringMute()
++    }
++    func unmuteAlerts() { AlertsMuteStore().unmute() }
++
++    /// « Envoyer le reste » depuis l'écran Repas de Gluciprote (04/12/2026).
++    func presentAutoMealRemainder() {
++        AutoMealRemainderPresenter.present(from: presenter)
++    }
++
++    /// Repas plus petit que ce que Loop a envoyé, « Couper la basale » (04/12/2026) : « Suspendre la basale » de Loop
++    /// (basale à 0 maintenue), le temps de retirer l'excès à la basale programmée, entre 30 min et 2 h.
++    func suspendBasalForExcess(units: Double) async -> String {
++        let rate = deviceManager.loopManager.basalRateScheduleApplyingOverrideHistory?.value(at: Date())
++        let minutes = AutoMealExcess.cutMinutes(units: units, scheduledRate: rate)
++        return await withCheckedContinuation { continuation in
++            DispatchQueue.main.async {
++                LoopModeCenter.shared.startCut(.minutes(minutes)) { message, _ in
++                    continuation.resume(returning: message)
++                }
++            }
++        }
++    }
 +
 +    func startAutomaticMeal(units: Double, carbs: Double, moment: String, mealTime: Date, reason: String) {
 +        BolusProposalCenter.shared.startAutoMeal(units: units, carbs: carbs, momentRaw: moment, mealTime: mealTime,
@@ -6137,6 +6464,49 @@ index 0000000000000000000000000000000000000000..4574adb31bc8f52d594b3d2c0f65e3ea
 +        }
 +        let note = full.guardState.map { "prévision Gluciprote incertaine (\($0 == .high ? "monte" : "descend") plus que prévu)" }
 +        return Output(full: points(full.points), insulinOnly: points(insulinOnly.points), note: note)
++    }
++}
++
++// MARK: - « Envoyer le reste » d'un repas automatique (validé par Caroline le 01/12/2026)
++
++/// Fenêtre « Envoyer le reste » : taille du repas ou glucides estimés, dose calculée, Face ID, envoi. Ouverte depuis
++/// la carte du repas dans l'écran Loop et depuis l'écran Repas de Gluciprote.
++enum AutoMealRemainderPresenter {
++    @MainActor
++    static func present(from presenter: UIViewController?) {
++        guard let presenter else { return }
++        guard let (context, _) = BolusProposalCenter.shared.autoMealRemainderContext() else {
++            let alert = UIAlertController(title: "Rien à envoyer",
++                                          message: "Plus de repas automatique en cours, ou repas déjà saisi : la dose passe par Gluciprote ou le bouton Bolus.",
++                                          preferredStyle: .alert)
++            alert.addAction(UIAlertAction(title: "OK", style: .default))
++            presenter.present(alert, animated: true)
++            return
++        }
++        weak var host: UIViewController?
++        let sheet = AutoMealRemainderSheet(context: context, onSend: { size, carbs, units in
++            let laContext = LAContext()
++            laContext.evaluatePolicy(.deviceOwnerAuthentication,
++                                     localizedReason: "Envoyer \(LoopActionsText.number(units)) U pour le reste du repas") { ok, _ in
++                DispatchQueue.main.async {
++                    guard ok else { return }
++                    BolusProposalCenter.shared.sendAutoMealRemainder(size: size, carbs: carbs) { message, ok in
++                        let target = host?.presentingViewController ?? presenter
++                        host?.dismiss(animated: true) {
++                            let alert = UIAlertController(title: ok ? "Reste envoyé" : "Reste non envoyé", message: message,
++                                                          preferredStyle: .alert)
++                            alert.addAction(UIAlertAction(title: "OK", style: .default))
++                            target.present(alert, animated: true)
++                        }
++                    }
++                }
++            }
++        }, onCancel: {
++            host?.dismiss(animated: true)
++        })
++        let controller = UIHostingController(rootView: sheet)
++        host = controller
++        presenter.present(controller, animated: true)
 +    }
 +}
 diff --git a/Loop/Managers/InsulinActionStore.swift b/Loop/Managers/InsulinActionStore.swift
@@ -7510,7 +7880,7 @@ index 3971e8c8c8c7ef18703e5a088c08aab1f4598a98..f99b4511ca199bca707ea3807e803793
                  break
              }
 diff --git a/Loop/Managers/LoopDataManager.swift b/Loop/Managers/LoopDataManager.swift
-index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac7200105673f6d3ded 100644
+index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..fd4e9a409a1ee6c939b503a1287931a51630d41a 100644
 --- a/Loop/Managers/LoopDataManager.swift
 +++ b/Loop/Managers/LoopDataManager.swift
 @@ -11,7 +11,9 @@ import Combine
@@ -7675,7 +8045,36 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
      func clearCachedInsulinEffects() {
          insulinEffect = nil
          insulinEffectIncludingPendingInsulin = nil
-@@ -634,11 +733,40 @@ extension LoopDataManager {
+@@ -498,14 +597,28 @@ final class LoopDataManager {
+         lastLoopCompleted = date
+         analyticsServicesManager.loopDidSucceed(duration)
+         dosingDecisionStore.storeDosingDecision(dosingDecision) {}
++        Self.v4SetFailureCause(nil)
+ 
+         NotificationCenter.default.post(name: .LoopCompleted, object: self)
+     }
+ 
++    /// Loop v4 : cause connue de l'échec des boucles (pompe suspendue), lue par les alertes « Échec de Loop ».
++    static let v4FailureCause = Locked<String?>(nil)
++
++    private static func v4SetFailureCause(_ cause: String?) {
++        guard v4FailureCause.value != cause else { return }
++        v4FailureCause.value = cause
++        NotificationCenter.default.post(name: .LoopV4FailureCauseChanged, object: nil)
++    }
++
+     private func loopDidError(date: Date, error: LoopError, dosingDecision: StoredDosingDecision, duration: TimeInterval) {
+         logger.error("Loop did error: %{public}@", String(describing: error))
+         lastLoopError = error
+         analyticsServicesManager.loopDidError(error: error)
++        // Loop v4 (04/12/2026) : la cause est donnée dans les alertes « Loop n'a pas bouclé depuis X min ».
++        if case .pumpSuspended = error {
++            Self.v4SetFailureCause("Cause : la pompe est suspendue, Loop ne peut rien appliquer. Touche « Reprendre la pompe » en haut de l'écran Loop.")
++        }
+         var dosingDecisionWithError = dosingDecision
+         dosingDecisionWithError.appendError(error)
+         dosingDecisionStore.storeDosingDecision(dosingDecisionWithError) {}
+@@ -634,11 +747,40 @@ extension LoopDataManager {
          case automaticDosingDisabled
          case unreliableCGMData
          case maximumBasalRateChanged
@@ -7716,7 +8115,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
  
          dataAccessQueue.async {
              self.cancelActiveTempBasal(for: reason, completion: nil)
-@@ -656,7 +784,8 @@ extension LoopDataManager {
+@@ -656,7 +798,8 @@ extension LoopDataManager {
          dosingDecision.controllerStatus = UIDevice.current.controllerStatus
          dosingDecision.automaticDoseRecommendation = recommendation
  
@@ -7726,7 +8125,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
  
          dosingDecision.pumpManagerStatus = delegate?.pumpManagerStatus
          dosingDecision.cgmManagerStatus = delegate?.cgmManagerStatus
-@@ -728,6 +857,15 @@ extension LoopDataManager {
+@@ -728,6 +871,15 @@ extension LoopDataManager {
          }
      }
  
@@ -7742,7 +8141,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
      /// Notifies the manager that the bolus is confirmed, but not fully delivered.
      ///
      /// - Parameters:
-@@ -766,7 +904,8 @@ extension LoopDataManager {
+@@ -766,7 +918,8 @@ extension LoopDataManager {
      ///   - startDate: The date the dose was started at.
      ///   - value: The number of Units in the dose.
      ///   - insulinModel: The type of insulin model that should be used for the dose.
@@ -7752,7 +8151,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
          let syncIdentifier = Data(UUID().uuidString.utf8).hexadecimalString
          let dose = DoseEntry(type: .bolus, startDate: startDate, value: units, unit: .units, syncIdentifier: syncIdentifier, insulinType: insulinType, manuallyEntered: true)
  
-@@ -776,6 +915,7 @@ extension LoopDataManager {
+@@ -776,6 +929,7 @@ extension LoopDataManager {
                  self.clearCachedInsulinEffects()
                  self.notify(forChange: .insulin)
              }
@@ -7760,7 +8159,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
          }
      }
  
-@@ -843,6 +983,40 @@ extension LoopDataManager {
+@@ -843,6 +997,40 @@ extension LoopDataManager {
      /// Executes an analysis of the current data, and recommends an adjustment to the current
      /// temporary basal rate.
      ///
@@ -7801,7 +8200,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
      func loop() {
  
          if let lastLoopCompleted, Date().timeIntervalSince(lastLoopCompleted) < .minutes(2) {
-@@ -885,8 +1059,12 @@ extension LoopDataManager {
+@@ -885,8 +1073,12 @@ extension LoopDataManager {
  
              var (dosingDecision, error) = self.update(for: .loop)
  
@@ -7816,7 +8215,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
              } else {
                  self.logger.default("Not adjusting dosing during open loop.")
              }
-@@ -1254,7 +1432,7 @@ extension LoopDataManager {
+@@ -1254,7 +1446,7 @@ extension LoopDataManager {
              throw LoopError.invalidFutureGlucose(date: lastGlucoseDate)
          }
  
@@ -7825,7 +8224,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
              throw LoopError.pumpDataTooOld(date: pumpStatusDate)
          }
  
-@@ -1514,7 +1692,7 @@ extension LoopDataManager {
+@@ -1514,7 +1706,7 @@ extension LoopDataManager {
              throw LoopError.invalidFutureGlucose(date: lastGlucoseDate)
          }
  
@@ -7834,7 +8233,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
              throw LoopError.pumpDataTooOld(date: pumpStatusDate)
          }
  
-@@ -1719,7 +1897,7 @@ extension LoopDataManager {
+@@ -1719,7 +1911,7 @@ extension LoopDataManager {
  
          let pumpStatusDate = doseStore.lastAddedPumpData
  
@@ -7843,7 +8242,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
              errors.append(.pumpDataTooOld(date: pumpStatusDate))
          }
  
-@@ -1789,6 +1967,11 @@ extension LoopDataManager {
+@@ -1789,6 +1981,11 @@ extension LoopDataManager {
  
              guard lastRequestedBolus == nil
              else {
@@ -7855,7 +8254,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
                  // Don't recommend changes if a bolus was just requested.
                  // Sending additional pump commands is not going to be
                  // successful in any case.
-@@ -1871,6 +2054,54 @@ extension LoopDataManager {
+@@ -1871,6 +2068,54 @@ extension LoopDataManager {
                  dosingRecommendation = AutomaticDoseRecommendation(basalAdjustment: temp)
              }
  
@@ -7910,13 +8309,22 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
              if let dosingRecommendation = dosingRecommendation {
                  self.logger.default("Recommending dose: %{public}@ at %{public}@", String(describing: dosingRecommendation), String(describing: startDate))
                  recommendedAutomaticDose = (recommendation: dosingRecommendation, date: startDate)
-@@ -1894,6 +2125,19 @@ extension LoopDataManager {
+@@ -1894,6 +2139,28 @@ extension LoopDataManager {
      private func enactRecommendedAutomaticDose() -> LoopError? {
          dispatchPrecondition(condition: .onQueue(dataAccessQueue))
  
 +        // Loop v4 : deuxième barrière, au cas où un appel serait ajouté ailleurs.
 +        guard v4LoopDrivesAutomatically else {
 +            logger.default("Loop v4 : aucun envoi automatique")
++            return nil
++        }
++
++        // Loop v4 (04/12/2026) : « Suspendre la basale » en cours. La basale à 0 est posée et reposée par
++        // `LoopModeCenter.maintainZeroTempBasal` ; Loop n'envoie rien d'autre jusqu'à la fin (ni basale, ni bolus
++        // automatique). Loop continue de boucler : la boucle réussit, sans alerte « Échec de Loop ».
++        if let cut = BasalCutStore().current, cut.kind == .zeroTempBasal, cut.isActive(now: now()) {
++            logger.default("Loop v4 : basale suspendue (à 0) par l'utilisateur, rien d'autre n'est envoyé")
++            self.recommendedAutomaticDose = nil
 +            return nil
 +        }
 +
@@ -7930,7 +8338,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
          guard let recommendedDose = self.recommendedAutomaticDose else {
              return nil
          }
-@@ -1906,11 +2150,117 @@ extension LoopDataManager {
+@@ -1906,11 +2173,131 @@ extension LoopDataManager {
              return LoopError.pumpSuspended
          }
  
@@ -7938,12 +8346,16 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
 +        // n'est pas envoyé : alerte, et l'utilisateur le valide lui-même. La basale reste réglée par Loop.
 +        var doseToEnact = recommendedDose
 +        if v4CustomDrives {
-+            // L'algorithme sur mesure fait les bolus : pour qu'une même hausse de glycémie ne soit pas traitée deux
-+            // fois (basale montée par Loop + bolus de l'algorithme), Loop ne fait ici que baisser ou couper la
-+            // basale. Une basale au-dessus du programme est remplacée par un retour au programme.
++            // 30/11/2026 (Caroline) : avec l'algorithme sur mesure aussi, Loop monte la basale, jusqu'à 2 fois la
++            // programmée, sans hausse au-dessus de 8 U d'insuline active (`AutomaticBasal.cappedRaise`) ; la nuit, le
++            // bloc plus bas l'interdit. Hausse refusée : retour au programme, comme avant.
 +            let scheduled = basalRateScheduleApplyingOverrideHistory?.value(at: now())
 +            var basal = recommendedDose.recommendation.basalAdjustment
-+            if let temp = basal, let scheduled, temp.duration > 0, temp.unitsPerHour > scheduled {
++            if let temp = basal, let scheduled, temp.duration > 0, temp.unitsPerHour > scheduled,
++               let capped = AutomaticBasal.cappedRaise(rate: temp.unitsPerHour, scheduled: scheduled,
++                                                       insulinOnBoard: insulinOnBoard?.value) {
++                basal = TempBasalRecommendation(unitsPerHour: capped, duration: temp.duration)
++            } else if let temp = basal, let scheduled, temp.duration > 0, temp.unitsPerHour > scheduled {
 +                // Retour au programme seulement si une basale temporaire au-dessus du programme tourne ; sinon rien
 +                // à envoyer (pas d'ordre inutile à la pompe toutes les 5 min).
 +                if case .tempBasal(let running) = basalDeliveryState, running.unitsPerHour > scheduled {
@@ -7970,9 +8382,8 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
 +            }
 +            doseToEnact = (recommendation: AutomaticDoseRecommendation(basalAdjustment: basal), date: doseToEnact.date)
 +        }
-+        // Loop v4 : aucune hausse automatique de la basale au-dessus de la programmée (`AutomaticBasal`, décision du
-+        // 26/11/2026, de jour comme de nuit ; la nuit 0 h – 6 h l'interdit de toute façon, `NightAutomaticDosing`) ;
-+        // baisses, coupures et retour au programme permis. Les hausses passent par des bolus proposés à valider.
++        // Loop v4 : la nuit (0 h – 6 h, `NightAutomaticDosing`), aucune hausse automatique de la basale ; baisses,
++        // coupures et retour au programme permis. Le jour, hausses permises et plafonnées (30/11/2026).
 +        // Une basale décidée par l'utilisateur n'est jamais touchée.
 +        if !AutomaticBasal.raisesAllowed || NightWindow.contains(now(), timeZone: .current) {
 +            let date = now()
@@ -8006,6 +8417,17 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
 +                return nil
 +            }
 +            doseToEnact = (recommendation: AutomaticDoseRecommendation(basalAdjustment: basal), date: doseToEnact.date)
++        }
++        // Loop v4 (30/11/2026) : toute hausse de jour, quel que soit l'algorithme, plafonnée à 2 fois la basale
++        // programmée et refusée au-dessus de 8 U d'insuline active (refus : retour au programme).
++        if !v4CustomDrives, let temp = doseToEnact.recommendation.basalAdjustment, temp.duration > 0,
++           let scheduled = basalRateScheduleApplyingOverrideHistory?.value(at: now()), temp.unitsPerHour > scheduled {
++            let capped = AutomaticBasal.cappedRaise(rate: temp.unitsPerHour, scheduled: scheduled,
++                                                    insulinOnBoard: insulinOnBoard?.value)
++            let basal = capped.map { TempBasalRecommendation(unitsPerHour: $0, duration: temp.duration) } ?? .cancel
++            doseToEnact = (recommendation: AutomaticDoseRecommendation(basalAdjustment: basal,
++                                                                       bolusUnits: doseToEnact.recommendation.bolusUnits),
++                           date: doseToEnact.date)
 +        }
 +        // Loop v4 : garde capteur, un bolus automatique ne part que sur une glycémie de moins de 5 min (`SensorGuard`).
 +        // Capteur déclaré défaillant (`SensorFaultStore`) : aucun bolus automatique, la basale reste réglée.
@@ -8049,7 +8471,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
              delegateError = error
              updateGroup.leave()
          }
-@@ -1918,11 +2268,590 @@ extension LoopDataManager {
+@@ -1918,11 +2305,624 @@ extension LoopDataManager {
  
          if delegateError == nil {
              self.recommendedAutomaticDose = nil
@@ -8262,6 +8684,39 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
 +            UNNotificationRequest(identifier: "loopv4.sensorGuard.held", content: content, trigger: nil))
 +    }
 +
++    /// Loop v4 (30/11/2026) : bilan du jour (basale délivrée, bolus d'André et de Loop), recalculé après chaque boucle
++    /// pour l'onglet Log et la notification de 22 h.
++    func v4RefreshDayReport() {
++        let date = now()
++        let timeZone = TimeZone.current
++        var cal = Calendar(identifier: .gregorian)
++        cal.timeZone = timeZone
++        let dayStart = cal.startOfDay(for: date)
++        let schedule = settings.basalRateSchedule
++        // Totaux de basale par jour de l'onglet Log (01/12/2026).
++        InsulinLogViewModel.scheduledBasalRate = { schedule?.value(at: $0) }
++        glucoseStore.getGlucoseSamples(start: dayStart, end: nil) { result in
++            let glucose = ((try? result.get()) ?? []).filter { !$0.wasUserEntered }
++                .map { GlucosePoint(date: $0.startDate, mgdl: $0.quantity.doubleValue(for: .milligramsPerDeciliter)) }
++            let autoMealSends = LoopActionLog.shared.all
++                .filter { $0.kind == .bolusValidated && $0.reason.contains("Repas automatique,") && $0.date >= dayStart }
++                .map(\.date)
++            let report = DayReportBuilder.build(dayStart: dayStart, now: date, timeZone: timeZone,
++                                                entries: InsulinLog.shared.entries,
++                                                scheduledRate: { schedule?.value(at: $0) }, glucose: glucose,
++                                                autoMealSends: autoMealSends)
++            DayReportStore.shared.set(report)
++        }
++    }
++
++    /// Loop v4 : glycémies des `minutes` dernières minutes (reprise après capteur muet), vide si illisible.
++    func v4RecentGlucose(minutes: Double, completion: @escaping ([GlucosePoint]) -> Void) {
++        glucoseStore.getGlucoseSamples(start: now().addingTimeInterval(-minutes * 60), end: nil) { result in
++            let samples = (try? result.get()) ?? []
++            completion(samples.map { GlucosePoint(date: $0.startDate, mgdl: $0.quantity.doubleValue(for: .milligramsPerDeciliter)) })
++        }
++    }
++
 +    /// Loop v4 : dernière glycémie connue, en mg/dL.
 +    var v4LatestGlucoseValue: Double? {
 +        glucoseStore.latestGlucose?.quantity.doubleValue(for: .milligramsPerDeciliter)
@@ -8456,6 +8911,7 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
 +            },
 +            therapySchedule: therapySchedule)
 +        ghostConnector.record(snapshot)
++        v4RefreshDayReport()
 +        // Journal de l'insuline (onglet Log, dernier bolus à l'écran).
 +        ghostConnector.refreshInsulinLog(pumpIsSimulator: v4PumpIsSimulator)
 +    }
@@ -8640,7 +9096,16 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
      /// Ensures that the current temp basal is at or below the proposed max temp basal, and if not, cancel it before proceeding.
      /// Calls the completion with `nil` if successful, or an `error` if canceling the active temp basal fails.
      func maxTempBasalSavePreflight(unitsPerHour: Double?, completion: @escaping (_ error: Error?) -> Void) {
-@@ -2357,6 +3286,15 @@ protocol LoopDataManagerDelegate: AnyObject {
+@@ -2312,6 +3312,8 @@ extension LoopDataManager {
+ 
+ 
+ extension Notification.Name {
++    /// Loop v4 : cause de l'échec des boucles changée (pompe suspendue ou reprise).
++    static let LoopV4FailureCauseChanged = Notification.Name("LoopV4FailureCauseChanged")
+     static let LoopDataUpdated = Notification.Name(rawValue: "com.loopkit.Loop.LoopDataUpdated")
+     static let LoopRunning = Notification.Name(rawValue: "com.loopkit.Loop.LoopRunning")
+     static let LoopCompleted = Notification.Name(rawValue: "com.loopkit.Loop.LoopCompleted")
+@@ -2357,6 +3359,15 @@ protocol LoopDataManagerDelegate: AnyObject {
  
      /// The cgm manager status, if one exists.
      var cgmManagerStatus: CGMManagerStatus? { get }
@@ -8658,10 +9123,10 @@ index c9aef285e8ab3ebe1e773b3fe3cb8312250f3d5f..e351beaee47d54bbcad1fac720010567
  private extension TemporaryScheduleOverride {
 diff --git a/Loop/Managers/LoopModeCenter.swift b/Loop/Managers/LoopModeCenter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..7b8455fe13d4e2938770315ff1dcfb9a108a6bbb
+index 0000000000000000000000000000000000000000..cb6036ff278cad9ca7d707fa967081c43c6506fb
 --- /dev/null
 +++ b/Loop/Managers/LoopModeCenter.swift
-@@ -0,0 +1,717 @@
+@@ -0,0 +1,869 @@
 +//
 +//  LoopModeCenter.swift
 +//  Loop
@@ -8724,6 +9189,7 @@ index 0000000000000000000000000000000000000000..7b8455fe13d4e2938770315ff1dcfb9a
 +            // Fin d'une coupure : vérifiée à chaque boucle et au retour au premier plan.
 +            center.addObserver(forName: .LoopDataUpdated, object: deviceManager.loopManager, queue: .main) { [weak self] _ in
 +                self?.checkAutomaticResume()
++                self?.maintainZeroTempBasal()
 +                self?.closeOrphanSuspensions()
 +                // Doses à valider : simulation tant que la pompe n'est pas connectée à Loop.
 +                if let self {
@@ -8732,6 +9198,8 @@ index 0000000000000000000000000000000000000000..7b8455fe13d4e2938770315ff1dcfb9a
 +                    self.detectPairing()
 +                    BolusProposalCenter.shared.setPumpPiloted(self.ghostProposalsReal, customPilots: self.customPilots)
 +                    self.syncLoopDosing()
++                    // Pompe suspendue ou reprise : le bandeau se redessine (04/12/2026).
++                    self.changed()
 +                }
 +            },
 +            center.addObserver(forName: .PumpManagerChanged, object: nil, queue: .main) { [weak self] _ in
@@ -8943,13 +9411,87 @@ index 0000000000000000000000000000000000000000..7b8455fe13d4e2938770315ff1dcfb9a
 +
 +    var currentCut: BasalCut? { cuts.current }
 +
++    /// Pompe vraiment suspendue (changement de patch, alarme, suspension faite dans les réglages de la pompe) : Loop
++    /// ne pilote plus rien (04/12/2026).
++    var pumpReallySuspended: Bool {
++        guard !pumpSimulated, let state = deviceManager?.pumpManager?.status.basalDeliveryState else { return false }
++        switch state {
++        case .suspended, .suspending: return true
++        default: return false
++        }
++    }
++
++    /// « Reprendre la pompe » (bandeau « Pompe suspendue : Loop ne pilote plus rien »).
++    func resumePump(completion: @escaping (_ message: String, _ ok: Bool) -> Void) {
++        dispatchPrecondition(condition: .onQueue(.main))
++        guard !busy else { return completion("Une demande est déjà en cours.", false) }
++        guard let pump = deviceManager?.pumpManager else { return completion("Aucune pompe dans Loop.", false) }
++        busy = true
++        changed()
++        pump.resumeDelivery { [weak self] error in
++            DispatchQueue.main.async {
++                guard let self else { return }
++                self.busy = false
++                // Une coupure ancienne (pompe suspendue avant le 04/12/2026) est close avec la reprise.
++                if error == nil, let cut = self.cuts.current, cut.kind == .pumpCommand {
++                    self.cuts.finish(id: cut.id, at: Date(), reason: .resumed)
++                    self.cancelNotifications(keepEnd: false)
++                }
++                self.changed()
++                self.deviceManager?.loopManager.loop()
++                completion(error.map { "Pompe non reprise : \($0.localizedDescription)" } ?? "Pompe reprise : Loop pilote de nouveau.",
++                           error == nil)
++            }
++        }
++    }
++
++    /// Durée d'une basale à 0 envoyée en une fois ; Loop la repose avant la fin tant que la suspension dure.
++    private static let zeroTempChunk: TimeInterval = 2 * 3600
++
++    /// Durée de la basale à 0 à envoyer maintenant : jusqu'à la fin choisie, 2 h au plus.
++    private func zeroTempDuration(_ cut: BasalCut, now: Date) -> TimeInterval {
++        min(Self.zeroTempChunk, cut.plannedEnd.map { $0.timeIntervalSince(now) } ?? Self.zeroTempChunk)
++    }
++
++    /// « Suspendre la basale » en cours : la basale à 0 est-elle bien en place jusqu'à la fin (ou au moins 20 min) ?
++    /// Sinon Loop la repose (fin de tranche de 2 h, basale remplacée ailleurs, ordre perdu). Appelé à chaque boucle.
++    func maintainZeroTempBasal(now: Date = Date()) {
++        dispatchPrecondition(condition: .onQueue(.main))
++        guard !busy, let cut = cuts.current, cut.kind == .zeroTempBasal, cut.isActive(now: now),
++              !LoopDataManager.v4PumpPilotedByPDM, let pump = deviceManager?.pumpManager else { return }
++        let duration = zeroTempDuration(cut, now: now)
++        guard duration >= 60 else { return }
++        let wanted = now.addingTimeInterval(min(duration, 20 * 60))
++        switch pump.status.basalDeliveryState {
++        case .tempBasal(let dose) where dose.unitsPerHour < 0.001 && dose.endDate >= wanted.addingTimeInterval(-60):
++            return
++        case .suspended, .suspending, .initiatingTempBasal, .cancelingTempBasal, .resuming:
++            return
++        default:
++            break
++        }
++        busy = true
++        pump.enactTempBasal(unitsPerHour: 0, for: duration) { [weak self] error in
++            DispatchQueue.main.async {
++                guard let self else { return }
++                self.busy = false
++                if let error {
++                    self.log.error("Loop v4 : basale à 0 non reposée : %{public}@", String(describing: error))
++                } else {
++                    self.log.default("Loop v4 : basale à 0 reposée pour %{public}@ min", String(Int(duration / 60)))
++                }
++                self.changed()
++            }
++        }
++    }
++
 +    /// Comment la prochaine coupure sera prise en compte.
 +    var nextCutKind: BasalCutKind { BasalCutPolicy.kind(mode: mode, pumpSimulated: pumpSimulated) }
 +
 +    func banner(now: Date = Date()) -> LoopModeBanner {
 +        var banner = LoopModeBanner.make(mode: mode, pumpSimulated: pumpSimulated,
 +                                         automaticDeliveryAllowed: LoopDataManager.v4AutomaticDeliveryAllowed,
-+                                         cut: cuts.current, now: now)
++                                         cut: cuts.current, now: now, pumpSuspended: pumpReallySuspended)
 +        // Quel algorithme pilote la pompe : toujours dit quand Loop envoie lui-même l'insuline.
 +        if loopDrivesAutomatically {
 +            banner.lines.insert(LoopModeBanner.pilotPrefix + AutomaticAlgorithmStore().algorithm.title, at: 0)
@@ -8976,12 +9518,38 @@ index 0000000000000000000000000000000000000000..7b8455fe13d4e2938770315ff1dcfb9a
 +        let kind = nextCutKind
 +        let id = UUID()
 +        let cut = BasalCut(id: id, start: now, duration: duration, mode: mode, kind: kind,
-+                           pumpSimulated: kind != .pumpCommand,
-+                           recordIdentifier: kind == .pumpCommand ? nil : "loopv4-coupure-\(id.uuidString)")
++                           pumpSimulated: !kind.commandsPump,
++                           recordIdentifier: kind.commandsPump ? nil : "loopv4-coupure-\(id.uuidString)")
 +        busy = true
 +        changed()
 +
 +        switch kind {
++        case .zeroTempBasal:
++            // Vraie pompe (04/12/2026) : basale temporaire à 0, jamais la pompe suspendue. Loop la repose à chaque
++            // boucle jusqu'à la fin (`maintainZeroTempBasal`) et n'envoie rien d'autre ; la boucle continue.
++            guard let pump = deviceManager.pumpManager else {
++                busy = false
++                changed()
++                return completion("Aucune pompe dans Loop.", false)
++            }
++            pump.enactTempBasal(unitsPerHour: 0, for: zeroTempDuration(cut, now: now)) { [weak self] error in
++                DispatchQueue.main.async {
++                    guard let self else { return }
++                    self.busy = false
++                    if let error {
++                        self.log.error("Loop v4 : basale non suspendue : %{public}@", String(describing: error))
++                        self.changed()
++                        return completion("Basale non suspendue : \(error.localizedDescription)", false)
++                    }
++                    if !self.cuts.start(cut) {
++                        self.log.error("Loop v4 : basale à 0 posée mais suspension non notée (fichier LoopV4)")
++                    }
++                    self.scheduleNotifications(for: cut)
++                    self.changed()
++                    completion(BasalCutPolicy.startNotice(kind, duration: duration), true)
++                }
++            }
++
 +        case .pumpCommand:
 +            // Vraie pompe : chemin normal de suspension de Loop. Couper n'injecte rien.
 +            guard let pump = deviceManager.pumpManager else {
@@ -9068,6 +9636,23 @@ index 0000000000000000000000000000000000000000..7b8455fe13d4e2938770315ff1dcfb9a
 +        }
 +
 +        switch cut.kind {
++        case .zeroTempBasal where LoopDataManager.v4PumpPilotedByPDM:
++            done("Suspension terminée. Pompe pilotée par le PDM : vérifie sur le PDM que la basale a repris.")
++
++        case .zeroTempBasal:
++            // Basale à 0 annulée : la basale programmée reprend. À la fin choisie, la basale à 0 s'arrête d'elle-même
++            // (envoyée jusqu'à cette heure) : un échec d'annulation n'empêche pas la fin.
++            guard let pump = deviceManager.pumpManager else { return done("Suspension terminée.") }
++            pump.enactTempBasal(unitsPerHour: 0, for: 0) { error in
++                DispatchQueue.main.async {
++                    if let error, reason == .resumed {
++                        return failed("Basale non reprise : \(error.localizedDescription)")
++                    }
++                    done("Basale reprise.")
++                    deviceManager.loopManager.loop()
++                }
++            }
++
 +        case .pumpCommand where LoopDataManager.v4PumpPilotedByPDM:
 +            // Coupure commandée à la pompe quand Loop la pilotait : le PDM pilote maintenant, rien n'est envoyé.
 +            done("Coupure terminée. Pompe pilotée par le PDM : vérifie sur le PDM que la basale a repris.")
@@ -9234,7 +9819,7 @@ index 0000000000000000000000000000000000000000..7b8455fe13d4e2938770315ff1dcfb9a
 +        if let cut = cuts.current, cut.isActive(now: Date()) {
 +            return alarm(decision, cut: .alreadyCut)
 +        }
-+        guard nextCutKind == .pumpCommand else { return alarm(decision, cut: .manual) }
++        guard nextCutKind.commandsPump else { return alarm(decision, cut: .manual) }
 +        guard !busy else { return }   // une demande en cours : réessayé à la prochaine boucle
 +        startCut(.minutes(decision.cutMinutes)) { [weak self] message, ok in
 +            self?.log.default("Loop v4 : garde anti-hypo, coupure %{public}@ (%{public}@)", ok ? "faite" : "échouée", message)
@@ -9346,7 +9931,12 @@ index 0000000000000000000000000000000000000000..7b8455fe13d4e2938770315ff1dcfb9a
 +    /// Le blocage lui-même est fait à l'envoi (`SensorGuard.allowsAutomaticBolus`, mesure de moins de 2 min).
 +    func checkSensorGuard() {
 +        dispatchPrecondition(condition: .onQueue(.main))
-+        guard let deviceManager, PumpPilotStore().pilot == .loop, modes.mode != .open else { return }
++        guard let deviceManager, PumpPilotStore().pilot == .loop else { return }
++        // Boucle ouverte d'office pour capteur muet : retour au mode d'avant quand le capteur est revenu (30/11/2026).
++        if modes.mode == .open {
++            checkSensorRecovery(deviceManager)
++            return
++        }
 +        let loop = deviceManager.loopManager!
 +        let hasSensor = deviceManager.cgmManager != nil
 +        var age = loop.v4GlucoseAge
@@ -9355,7 +9945,9 @@ index 0000000000000000000000000000000000000000..7b8455fe13d4e2938770315ff1dcfb9a
 +
 +        if SensorGuard.mustOpenLoop(hasSensor: hasSensor, glucoseAge: age) {
 +            log.default("Loop v4 : garde capteur, passage en boucle ouverte (capteur %{public}@)", hasSensor ? "muet" : "retiré")
-+            modes.set(.open)   // l'observateur du mode coupe la boucle fermée de Loop : retour à la basale programmée
++            let openedAt = Date()
++            SensorRecoveryStore().save(modes.mode, openedAt: openedAt)
++            modes.set(.open, now: openedAt)   // l'observateur du mode coupe la boucle fermée de Loop : retour à la basale programmée
 +            notifySensor(title: SensorGuard.openLoopTitle, body: SensorGuard.openLoopBody(hasSensor: hasSensor),
 +                         identifier: "loopv4.sensorGuard.open", beep: true)
 +            return
@@ -9367,6 +9959,31 @@ index 0000000000000000000000000000000000000000..7b8455fe13d4e2938770315ff1dcfb9a
 +        Self.lastSensorWarning = now
 +        notifySensor(title: SensorGuard.warningTitle, body: SensorGuard.warningBody(glucoseAge: age, lastGlucose: last),
 +                     identifier: "loopv4.sensorGuard.warning", beep: warning == .messageWithBeep)
++    }
++
++    /// Retour au mode d'avant le capteur muet : rien si le mode a été changé à la main entre-temps, si le capteur est
++    /// déclaré défaillant, ou si les 15 dernières minutes ne donnent pas des mesures régulières.
++    private func checkSensorRecovery(_ deviceManager: DeviceDataManager) {
++        let recovery = SensorRecoveryStore()
++        guard let pending = recovery.pending else { return }
++        if SensorRecoveryStore.changedByHand(modeChangedAt: modes.changedAt, openedAt: pending.openedAt)
++            || modes.chosenMode != .open {
++            recovery.clear()
++            return
++        }
++        guard !SensorFaultStore().isActive(now: Date()), deviceManager.cgmManager != nil else { return }
++        deviceManager.loopManager.v4RecentGlucose(minutes: SensorGuard.resumeAfter / 60 + 1) { [weak self] points in
++            DispatchQueue.main.async {
++                guard let self, let current = SensorRecoveryStore().pending, current.openedAt == pending.openedAt,
++                      self.modes.chosenMode == .open,
++                      SensorGuard.canResume(glucose: points, now: Date()) else { return }
++                self.log.default("Loop v4 : capteur revenu, retour en %{public}@", current.mode.rawValue)
++                SensorRecoveryStore().clear()
++                self.modes.set(current.mode)
++                self.notifySensor(title: SensorRecoveryStore.resumeTitle, body: SensorRecoveryStore.resumeBody(current.mode),
++                                  identifier: "loopv4.sensorGuard.resume", beep: false)
++            }
++        }
 +    }
 +
 +    private func notifySensor(title: String, body: String, identifier: String, beep: Bool) {
@@ -9463,10 +10080,10 @@ index b9f6c8c23299ea6e37c24d840c5020baacfe081b..0d7faff8bf0dd5e446cd2e2c77def0b1
  
 diff --git a/Loop/Managers/TempBasalProposal.swift b/Loop/Managers/TempBasalProposal.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c0c4c44bfd72a572701b2b32bff602f6b9302775
+index 0000000000000000000000000000000000000000..29b165d98269ba6320bc98ede8be5069b34c856f
 --- /dev/null
 +++ b/Loop/Managers/TempBasalProposal.swift
-@@ -0,0 +1,443 @@
+@@ -0,0 +1,445 @@
 +//
 +//  TempBasalProposal.swift
 +//  Loop
@@ -9638,6 +10255,8 @@ index 0000000000000000000000000000000000000000..c0c4c44bfd72a572701b2b32bff602f6
 +        }
 +
 +        guard let recommendation else { return }
++        // « Suspendre la basale » en cours (basale à 0 maintenue par Loop, 04/12/2026) : rien d'autre à proposer.
++        if let cut = BasalCutStore().current, cut.kind == .zeroTempBasal, cut.isActive(now: now) { return }
 +        // Pompe simulée : baisse ou coupure seulement (une hausse faite sur le PDM ne serait ni comptée ni surveillée).
 +        if recommendation.pumpSimulated,
 +           !ProposalPolicy.simulatedPumpAllows(rate: recommendation.rate, scheduled: recommendation.scheduled,
@@ -9849,7 +10468,7 @@ index 0000000000000000000000000000000000000000..c0c4c44bfd72a572701b2b32bff602f6
 +        if proposal.isDeclaration {
 +            journal.append(ProposalEvent(date: now, kind: .declared, proposal: sent,
 +                                         detail: "pompe simulée : à faire sur le PDM, rien n'a été envoyé"))
-+            logAction(.basalApplied, sent, at: now, reason: "Validée par l'utilisateur, à faire sur le PDM (Loop n'envoie rien) ; "
++            logAction(.basalApplied, sent, at: now, reason: "Validée par André, à faire sur le PDM (Loop n'envoie rien) ; "
 +                      + proposal.message)
 +            log.default("Loop v4 : basale %{public}@ U/h notée comme faite sur le PDM (pompe simulée), rien n'a été envoyé",
 +                        String(describing: sent.rate))
@@ -9876,7 +10495,7 @@ index 0000000000000000000000000000000000000000..c0c4c44bfd72a572701b2b32bff602f6
 +                } else {
 +                    // Durée réellement envoyée : sert à savoir si la hausse tourne encore (arrêt sous verrou).
 +                    journal.append(ProposalEvent(date: Date(), kind: .applied, proposal: sent))
-+                    logAction(.basalApplied, sent, at: Date(), reason: "Validée par l'utilisateur et envoyée à la pompe ; " + proposal.message)
++                    logAction(.basalApplied, sent, at: Date(), reason: "Validée par André et envoyée à la pompe ; " + proposal.message)
 +                    log.default("Loop v4 : basale temporaire appliquée après validation : %{public}@ U/h",
 +                                String(describing: sent.rate))
 +                    let minutes = SafeNumbers.text(sent.duration / 60)
@@ -9911,7 +10530,7 @@ index 0000000000000000000000000000000000000000..c0c4c44bfd72a572701b2b32bff602f6
 +    }
 +}
 diff --git a/Loop/View Controllers/StatusTableViewController.swift b/Loop/View Controllers/StatusTableViewController.swift
-index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323d8efb900 100644
+index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..80fc2049ffdbc1627113993f2012e455fb22ee90 100644
 --- a/Loop/View Controllers/StatusTableViewController.swift	
 +++ b/Loop/View Controllers/StatusTableViewController.swift	
 @@ -9,6 +9,7 @@
@@ -10211,7 +10830,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
          case .charts:
              return ChartRow.allCases.count
          case .status:
-@@ -1018,7 +1135,62 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1018,7 +1135,71 @@ final class StatusTableViewController: LoopChartsTableViewController {
          case .hud:
              let cell = tableView.dequeueReusableCell(withIdentifier: HUDViewTableViewCell.className, for: indexPath) as! HUDViewTableViewCell
              hudView = cell.hudView
@@ -10229,6 +10848,8 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
 +                        self?.startBolusValidation(proposal.id)
 +                    }, onRefuse: { [weak self] in
 +                        self?.confirmBolusRefusal(proposal)
++                    }, onModify: {
++                        BolusProposalCenter.shared.modify(proposal.id)
 +                    })
 +                }
 +                .margins(.vertical, 4)
@@ -10238,8 +10859,15 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
 +            // Basale en cours et dernier bolus (journal de l'insuline, mis à jour à chaque boucle) : dans le bloc
 +            // INSULINE du résumé, plus sous le bouton de coupure (pas de doublon).
 +            let summary = loopSummary(now: Date())
++            // Repas automatique en cours ou arrêté (moins de 3 h), repas pas saisi : « Envoyer le reste » (04/12/2026).
++            let autoMeal = BolusProposalCenter.shared.autoMealRemainderContext()
 +            cell.contentConfiguration = UIHostingConfiguration {
 +                VStack(spacing: 14) {
++                if let autoMeal {
++                    AutoMealCard(context: autoMeal.context, active: autoMeal.active) { [weak self] in
++                        AutoMealRemainderPresenter.present(from: self)
++                    }
++                }
 +                LoopModeBannerView(banner: center.banner(), busy: center.busy, onModeTapped: { [weak self] in
 +                    // Nom du mode touché : les réglages s'ouvrent directement sur « Mode de boucle ».
 +                    self?.presentSettings(openingLoopMode: true)
@@ -10274,7 +10902,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
              return cell
          case .charts:
              let cell = tableView.dequeueReusableCell(withIdentifier: ChartTableViewCell.className, for: indexPath) as! ChartTableViewCell
-@@ -1028,23 +1200,37 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1028,23 +1209,37 @@ final class StatusTableViewController: LoopChartsTableViewController {
                  cell.setChartGenerator(generator: { [weak self] (frame) in
                      return self?.statusCharts.glucoseChart(withFrame: frame)?.view
                  })
@@ -10313,7 +10941,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
              }
  
              self.tableView(tableView, updateSubtitleFor: cell, at: indexPath)
-@@ -1168,6 +1354,19 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1168,6 +1363,19 @@ final class StatusTableViewController: LoopChartsTableViewController {
                      imageView.tintColor = .glucoseTintColor
                      cell.accessoryView = imageView
                      return cell
@@ -10333,7 +10961,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
                  }
              }
          }
-@@ -1206,8 +1405,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1206,8 +1414,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
                  } else {
                      cell.setSubtitleLabel(label: nil)
                  }
@@ -10345,7 +10973,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
              break
          }
      }
-@@ -1225,10 +1426,12 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1225,10 +1435,12 @@ final class StatusTableViewController: LoopChartsTableViewController {
              switch ChartRow(rawValue: indexPath.row)! {
              case .glucose:
                  return max(106, 0.37 * availableSize)
@@ -10360,7 +10988,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
              return UITableView.automaticDimension
          }
      }
-@@ -1243,7 +1446,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1243,7 +1455,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                  tableView.deselectRow(at: indexPath, animated: true)
                  presentUnmuteAlertConfirmation()
              }
@@ -10369,7 +10997,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
              break
          case .status:
              switch StatusRow(rawValue: indexPath.row)! {
-@@ -1251,7 +1454,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1251,7 +1463,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                  tableView.deselectRow(at: indexPath, animated: true)
  
                  switch statusRowMode {
@@ -10378,7 +11006,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
                      updateBannerAndHUDandStatusRows(statusRowMode: .pumpSuspended(resuming: true) , newSize: nil, animated: true)
                      deviceManager.pumpManager?.resumeDelivery() { (error) in
                          DispatchQueue.main.async {
-@@ -1315,6 +1518,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1315,6 +1527,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
                  performSegue(withIdentifier: InsulinDeliveryTableViewController.className, sender: indexPath)
              case .cob:
                  performSegue(withIdentifier: CarbAbsorptionViewController.className, sender: indexPath)
@@ -10387,7 +11015,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
              }
          }
      }
-@@ -1580,7 +1785,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1580,7 +1794,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
          presentSettings()
      }
  
@@ -10398,7 +11026,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
          let deletePumpDataFunc: () -> PumpManagerViewModel.DeleteTestingDataFunc? = { [weak self] in
              (self?.deviceManager.pumpManager is TestingPumpManager) ? {
                  [weak self] in self?.deviceManager.deleteTestingPumpData()
-@@ -1638,7 +1845,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1638,7 +1854,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
                                            therapySettingsViewModelDelegate: deviceManager,
                                            delegate: self)
          let hostingController = DismissibleHostingController(
@@ -10408,7 +11036,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
                  .environmentObject(deviceManager.displayGlucosePreference)
                  .environment(\.appName, Bundle.main.bundleDisplayName),
              isModalInPresentation: false)
-@@ -1673,6 +1881,71 @@ final class StatusTableViewController: LoopChartsTableViewController {
+@@ -1673,6 +1890,71 @@ final class StatusTableViewController: LoopChartsTableViewController {
          hudView?.loopCompletionHUD.closedLoopDisallowedLocalizedDescription = deviceManager.closedLoopDisallowedLocalizedDescription
      }
  
@@ -10480,7 +11108,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
      // MARK: - HUDs
  
      @IBOutlet var hudView: StatusBarHUDView? {
-@@ -2268,3 +2541,229 @@ extension StatusTableViewController: ServicesViewModelDelegate {
+@@ -2268,3 +2550,243 @@ extension StatusTableViewController: ServicesViewModelDelegate {
          show(settingsViewController, sender: self)
      }
  }
@@ -10665,8 +11293,22 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
 +    /// « Couper la basale » : choix de la durée. « Reprendre la basale » : confirmation.
 +    fileprivate func loopModeCutButtonTapped() {
 +        let center = LoopModeCenter.shared
++        // Pompe vraiment suspendue (changement de patch, alarme) : Loop ne pilote plus rien (04/12/2026).
++        if center.banner().pumpSuspended {
++            let alert = UIAlertController(title: "Reprendre la pompe ?",
++                                          message: "La pompe est suspendue : Loop ne pilote plus rien et ne boucle plus. Reprendre remet la basale programmée et rend la main à Loop.",
++                                          preferredStyle: .alert)
++            alert.addAction(UIAlertAction(title: "Reprendre la pompe", style: .default) { [weak self] _ in
++                center.resumePump { message, ok in self?.presentLoopModeResult(message, ok: ok) }
++            })
++            alert.addAction(UIAlertAction(title: "Annuler", style: .cancel))
++            present(alert, animated: true)
++            return
++        }
 +        if let cut = center.currentCut, cut.isActive(now: Date()) {
-+            let message = cut.kind == .pumpCommand
++            let message = cut.kind == .zeroTempBasal
++                ? "La basale programmée reprend tout de suite."
++                : cut.kind == .pumpCommand
 +                ? "Loop reprend la basale de la pompe."
 +                : "Reprends d'abord la basale sur le PDM. Loop note la reprise."
 +            let alert = UIAlertController(title: "Reprendre la basale ?", message: message, preferredStyle: .alert)
@@ -10711,7 +11353,7 @@ index 3e124fa7f5fffa9e5eaa360f856b1ae3fff74476..51c5c61287e2adb9168e0a6e75131323
 +    }
 +}
 diff --git a/Loop/View Models/BolusEntryViewModel.swift b/Loop/View Models/BolusEntryViewModel.swift
-index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..1185b880ae95e99d4812b07537daa8b327dee1e0 100644
+index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..2c276ee5fa4c9e40fd5ec4234845f8659844126d 100644
 --- a/Loop/View Models/BolusEntryViewModel.swift	
 +++ b/Loop/View Models/BolusEntryViewModel.swift	
 @@ -13,6 +13,7 @@ import Intents
@@ -10749,7 +11391,7 @@ index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..1185b880ae95e99d4812b07537daa8b3
  }
  
  @MainActor
-@@ -69,6 +90,10 @@ final class BolusEntryViewModel: ObservableObject {
+@@ -69,6 +90,12 @@ final class BolusEntryViewModel: ObservableObject {
          case manualGlucoseEntryPersistenceFailure
          case glucoseNoLongerStale
          case forecastInfo
@@ -10757,10 +11399,12 @@ index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..1185b880ae95e99d4812b07537daa8b3
 +        case declaredBolusNotLogged
 +        /// Loop v4 : plus de 25 U de bolus sur 3 h avec cette dose, deuxième confirmation demandée.
 +        case bolusCeilingExceeded
++        /// Loop v4 (30/11/2026) : Loop a déjà envoyé une partie du repas ; dose au-dessus du calcul de Gluciprote.
++        case autoMealCapExceeded
      }
  
      enum Notice: Equatable {
-@@ -111,6 +136,12 @@ final class BolusEntryViewModel: ObservableObject {
+@@ -111,6 +138,12 @@ final class BolusEntryViewModel: ObservableObject {
  
      let originalCarbEntry: StoredCarbEntry?
      let potentialCarbEntry: NewCarbEntry?
@@ -10773,12 +11417,21 @@ index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..1185b880ae95e99d4812b07537daa8b3
      let selectedCarbAbsorptionTimeEmoji: String?
  
      @Published var recommendedBolus: HKQuantity?
-@@ -118,10 +149,19 @@ final class BolusEntryViewModel: ObservableObject {
+@@ -118,10 +151,28 @@ final class BolusEntryViewModel: ObservableObject {
          recommendedBolus?.doubleValue(for: .internationalUnit())
      }
      @Published var enteredBolus = HKQuantity(unit: .internationalUnit(), doubleValue: 0)
 +    /// Glucoprot : bolus choisi dans l'écran Repas, prérempli à la place de la recommandation de Loop.
 +    var presetBolus: Double?
++    /// Loop v4 (30/11/2026) : unités déjà envoyées par le repas automatique (nil : aucun repas automatique récent).
++    var v4AutoMealSent: Double?
++    /// Loop v4 : dose conseillée après un repas automatique (calcul de Gluciprote, insuline active déduite). Au-dessus,
++    /// confirmation explicite (01/12/2026 ; v86 : refus net), à cause du double bolus du 30/11 (10 U de Loop + 7 U).
++    var v4AutoMealCap: Double?
++    /// Dose confirmée malgré l'avertissement « Loop a déjà envoyé… » (01/12/2026), pour cette dose seulement.
++    var v4AutoMealConfirmedUnits: Double?
++    /// Calcul de Gluciprote en clair (04/12/2026) : « repas 5,16 U + correction 1,6 U − insuline active 1,61 U = 5,1 U ».
++    var v4AutoMealDetail: String?
      var enteredBolusAmount: Double {
          enteredBolus.doubleValue(for: .internationalUnit())
      }
@@ -10793,7 +11446,7 @@ index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..1185b880ae95e99d4812b07537daa8b3
      @Published var isInitiatingSaveOrBolus = false
      @Published var enacting = false
  
-@@ -331,7 +371,9 @@ final class BolusEntryViewModel: ObservableObject {
+@@ -331,7 +382,9 @@ final class BolusEntryViewModel: ObservableObject {
  
      // returns true if no errors
      func saveAndDeliver() async -> Bool {
@@ -10804,10 +11457,16 @@ index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..1185b880ae95e99d4812b07537daa8b3
              presentAlert(.noPumpManagerConfigured)
              return false
          }
-@@ -362,6 +404,16 @@ final class BolusEntryViewModel: ObservableObject {
+@@ -362,6 +415,22 @@ final class BolusEntryViewModel: ObservableObject {
              return false
          }
  
++        // Loop v4 : repas automatique déjà en partie envoyé, la dose ne dépasse pas le calcul de Gluciprote.
++        if let cap = v4AutoMealCap, amountToDeliver > cap + 0.01, v4AutoMealConfirmedUnits != amountToDeliver {
++            presentAlert(.autoMealCapExceeded)
++            return false
++        }
++
 +        // Loop v4 : plafond de 25 U de bolus sur 3 h, deuxième confirmation à l'écran avant d'envoyer.
 +        if !declaredOnly, amountToDeliver > 0, bolusCeilingConfirmedUnits != amountToDeliver {
 +            let recent = await delegate.recentBolusUnits()
@@ -10821,7 +11480,7 @@ index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..1185b880ae95e99d4812b07537daa8b3
          if let manualGlucoseSample = manualGlucoseSample {
              guard LoopConstants.validManualGlucoseEntryRange.contains(manualGlucoseSample.quantity) else {
                  presentAlert(.manualGlucoseEntryOutOfAcceptableRange)
-@@ -370,8 +422,10 @@ final class BolusEntryViewModel: ObservableObject {
+@@ -370,8 +439,10 @@ final class BolusEntryViewModel: ObservableObject {
          }
  
          // Authenticate the bolus before saving anything
@@ -10834,7 +11493,7 @@ index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..1185b880ae95e99d4812b07537daa8b3
  
              if !(await authenticationHandler(message)) {
                  return false
-@@ -382,7 +436,9 @@ final class BolusEntryViewModel: ObservableObject {
+@@ -382,7 +453,9 @@ final class BolusEntryViewModel: ObservableObject {
              delegate.updateRemoteRecommendation()
          }
  
@@ -10845,7 +11504,7 @@ index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..1185b880ae95e99d4812b07537daa8b3
              if let glucoseValue = await delegate.saveGlucose(sample: manualGlucoseSample) {
                  dosingDecision.manualGlucoseSample = glucoseValue
              } else {
-@@ -395,7 +451,7 @@ final class BolusEntryViewModel: ObservableObject {
+@@ -395,7 +468,7 @@ final class BolusEntryViewModel: ObservableObject {
  
          let activationType = BolusActivationType.activationTypeFor(recommendedAmount: recommendedBolus?.doubleValue(for: .internationalUnit()), bolusAmount: amountToDeliver)
  
@@ -10854,7 +11513,7 @@ index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..1185b880ae95e99d4812b07537daa8b3
              if originalCarbEntry == nil {
                  let interaction = INInteraction(intent: NewCarbEntryIntent(), response: nil)
  
-@@ -419,7 +475,14 @@ final class BolusEntryViewModel: ObservableObject {
+@@ -419,7 +492,14 @@ final class BolusEntryViewModel: ObservableObject {
          let now = self.now()
          delegate.storeManualBolusDosingDecision(dosingDecision, withDate: now)
  
@@ -10871,10 +11530,27 @@ index a86f20e0cc53a06097ba9b6444fdd72d7a5fd2e1..1185b880ae95e99d4812b07537daa8b3
              delegate.enactBolus(units: amountToDeliver, activationType: activationType, completion: { _ in
                  self.analyticsServicesManager?.didBolus(source: "Phone", units: amountToDeliver)
 diff --git a/Loop/Views/BolusEntryView.swift b/Loop/Views/BolusEntryView.swift
-index fecd2365c4b080b6f8a04ac12baa392aab7b2c5a..4fedf5a665b8374463607a706ab28ef9b1c3edff 100644
+index fecd2365c4b080b6f8a04ac12baa392aab7b2c5a..b7a4efba54004f4f047d886db9347de6c816a43e 100644
 --- a/Loop/Views/BolusEntryView.swift
 +++ b/Loop/Views/BolusEntryView.swift
-@@ -45,6 +45,13 @@ struct BolusEntryView: View {
+@@ -36,6 +36,16 @@ struct BolusEntryView: View {
+         GeometryReader { geometry in
+             VStack(spacing: 0) {
+                 List {
++                    if let sent = viewModel.v4AutoMealSent {
++                        Section {
++                            Text(verbatim: "Loop a déjà envoyé \(LoopActionsText.number(sent)) U pour ce repas. "
++                                 + (viewModel.v4AutoMealCap.map { "Gluciprote conseille \(LoopActionsText.number($0)) U de plus (insuline active déduite) ; au-dessus, une confirmation est demandée." }
++                                    ?? "Ne rajoute rien sans avoir vérifié ta glycémie.")
++                                 + (viewModel.v4AutoMealDetail.map { "\nCalcul : \($0)." } ?? ""))
++                                .font(.callout.weight(.semibold))
++                                .foregroundColor(.red)
++                        }
++                    }
+                     self.chartSection
+                     self.summarySection
+                 }
+@@ -45,6 +55,13 @@ struct BolusEntryView: View {
              .navigationBarTitle(self.title)
              .supportedInterfaceOrientations(.portrait)
              .alert(item: self.$viewModel.activeAlert, content: self.alert(for:))
@@ -10888,7 +11564,7 @@ index fecd2365c4b080b6f8a04ac12baa392aab7b2c5a..4fedf5a665b8374463607a706ab28ef9
              .onReceive(self.viewModel.$recommendedBolus) { recommendation in
                  // If the recommendation changes, and the user has not edited the bolus amount, update the bolus amount
                  let amount = recommendation?.doubleValue(for: .internationalUnit()) ?? 0
-@@ -367,10 +374,14 @@ struct BolusEntryView: View {
+@@ -367,10 +384,14 @@ struct BolusEntryView: View {
                  switch viewModel.actionButtonAction {
                  case .saveWithoutBolusing:
                      return Text("Save without Bolusing", comment: "Button text to save carbs and/or manual glucose entry without a bolus")
@@ -10903,10 +11579,24 @@ index fecd2365c4b080b6f8a04ac12baa392aab7b2c5a..4fedf5a665b8374463607a706ab28ef9
                  case .deliver:
                      return Text("Deliver", comment: "Button text to deliver a bolus")
                  }
-@@ -383,6 +394,18 @@ struct BolusEntryView: View {
+@@ -383,6 +404,32 @@ struct BolusEntryView: View {
  
      private func alert(for alert: BolusEntryViewModel.Alert) -> SwiftUI.Alert {
          switch alert {
++        case .autoMealCapExceeded:
++            return SwiftUI.Alert(
++                title: Text(verbatim: "Loop a déjà envoyé \(LoopActionsText.number(viewModel.v4AutoMealSent ?? 0)) U pour ce repas"),
++                message: Text(verbatim: "Gluciprote conseille \(LoopActionsText.number(viewModel.v4AutoMealCap ?? 0)) U de plus (insuline active déduite). "
++                              + (viewModel.v4AutoMealDetail.map { "Calcul : \($0). " } ?? "")
++                              + "Envoyer quand même \(LoopActionsText.number(viewModel.roundedEnteredBolusAmount)) U ?"),
++                primaryButton: .destructive(Text(verbatim: "Oui, envoyer")) {
++                    viewModel.v4AutoMealConfirmedUnits = viewModel.roundedEnteredBolusAmount
++                    Task {
++                        if await viewModel.didPressActionButton() { dismiss() }
++                    }
++                },
++                secondaryButton: .cancel(Text(verbatim: "Changer la dose"))
++            )
 +        case .bolusCeilingExceeded:
 +            return SwiftUI.Alert(
 +                title: Text(verbatim: "Plafond de 25 U sur 3 h"),
@@ -10922,7 +11612,7 @@ index fecd2365c4b080b6f8a04ac12baa392aab7b2c5a..4fedf5a665b8374463607a706ab28ef9
          case .recommendationChanged:
              return SwiftUI.Alert(
                  title: Text("Bolus Recommendation Updated", comment: "Alert title for an updated bolus recommendation"),
-@@ -433,6 +456,11 @@ struct BolusEntryView: View {
+@@ -433,6 +480,11 @@ struct BolusEntryView: View {
                  title: Text("Glucose Data Now Available", comment: "Alert title when glucose data returns while on bolus screen"),
                  message: Text("An updated bolus recommendation is available.", comment: "Alert message when glucose data returns while on bolus screen")
              )
@@ -11065,7 +11755,7 @@ index 0000000000000000000000000000000000000000..57e38a6cfdcc92cc790e4515454dcf75
 +    }
 +}
 diff --git a/Loop/Views/SettingsView.swift b/Loop/Views/SettingsView.swift
-index 5575fa8c33177d6dc609c6068df118edfb2f5658..db701b95322e5b0faa0a4e53f80a700fdac761c6 100644
+index 5575fa8c33177d6dc609c6068df118edfb2f5658..7c758fd620e487d696461ee78099d73fe303fe0a 100644
 --- a/Loop/Views/SettingsView.swift
 +++ b/Loop/Views/SettingsView.swift
 @@ -11,6 +11,8 @@ import LoopKitUI
@@ -11115,7 +11805,15 @@ index 5575fa8c33177d6dc609c6068df118edfb2f5658..db701b95322e5b0faa0a4e53f80a700f
                      if versionUpdateViewModel.softwareUpdateAvailable {
                          softwareUpdateSection
                      }
-@@ -119,6 +130,8 @@ public struct SettingsView: View {
+@@ -80,6 +91,7 @@ public struct SettingsView: View {
+                     if viewModel.pumpManagerSettingsViewModel.isSetUp() {
+                         configurationSection
+                     }
++                    AlertsMuteSection()
+                     deviceSettingsSection
+                     if FeatureFlags.allowExperimentalFeatures {
+                         favoriteFoodsSection
+@@ -119,6 +131,8 @@ public struct SettingsView: View {
                  switch sheet {
                  case .favoriteFoods:
                      FavoriteFoodsView()
@@ -11124,7 +11822,7 @@ index 5575fa8c33177d6dc609c6068df118edfb2f5658..db701b95322e5b0faa0a4e53f80a700f
                  }
              }
          }
-@@ -279,6 +292,15 @@ extension SettingsView {
+@@ -279,6 +293,15 @@ extension SettingsView {
                              descriptiveText: NSLocalizedString("Diabetes Treatment", comment: "Descriptive text for Therapy Settings"))
              }
  
@@ -11140,7 +11838,7 @@ index 5575fa8c33177d6dc609c6068df118edfb2f5658..db701b95322e5b0faa0a4e53f80a700f
              ForEach(pluginMenuItems.filter {$0.section == .configuration}) { item in
                  item.view
              }
-@@ -360,6 +382,33 @@ extension SettingsView {
+@@ -360,6 +383,33 @@ extension SettingsView {
          }
      }
      
@@ -11174,6 +11872,59 @@ index 5575fa8c33177d6dc609c6068df118edfb2f5658..db701b95322e5b0faa0a4e53f80a700f
      private var favoriteFoodsSection: some View {
          Section {
              LargeButton(action: { sheet = .favoriteFoods },
+@@ -708,3 +758,52 @@ public struct SettingsView_Previews: PreviewProvider {
+         }
+     }
+ }
++
++/// Bouton « Alertes » (04/12/2026) : activer / couper les notifications de Loop et de Gluciprote pour une durée,
++/// sauf les alertes d'hypo. Les alertes reviennent seules à la fin.
++struct AlertsMuteSection: View {
++    @State private var mutedUntil = AlertsMuteStore().mutedUntil()
++    @State private var choosing = false
++    private let changes = NotificationCenter.default.publisher(for: AlertsMuteStore.didChange)
++    private let tick = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
++
++    var body: some View {
++        Section {
++            Toggle(isOn: Binding(
++                get: { mutedUntil == nil },
++                set: { on in
++                    if on {
++                        AlertsMuteStore().unmute()
++                    } else {
++                        choosing = true
++                    }
++                })) {
++                VStack(alignment: .leading, spacing: 2) {
++                    Text("Alertes")
++                    Text(mutedUntil.map { AlertsMuteStore.statusText(until: $0) } ?? "Activées")
++                        .font(.caption)
++                        .foregroundColor(mutedUntil == nil ? .secondary : .orange)
++                }
++            }
++            .confirmationDialog("Couper les alertes pendant…", isPresented: $choosing, titleVisibility: .visible) {
++                ForEach(AlertsMuteDuration.allCases) { duration in
++                    Button(duration.label) {
++                        AlertsMuteStore().mute(duration)
++                        AlertsMuteFilter.clearDuringMute()
++                    }
++                }
++                Button("Annuler", role: .cancel) { }
++            } message: {
++                Text("Seules les alertes d'hypo (glycémie basse, basse prévue, chute rapide) restent actives. Les alertes de pompe, de capteur et « Loop ne boucle plus » sont coupées aussi.")
++            }
++        } header: {
++            SectionHeader(label: "Alertes")
++        } footer: {
++            Text(mutedUntil == nil
++                 ? "Désactive pour couper toutes les notifications de Loop et de Gluciprote pendant une durée choisie, sauf les alertes d'hypo."
++                 : "⚠️ Pompe, capteur et « Loop ne boucle plus » ne préviennent plus. Seules les alertes d'hypo restent actives. Elles reviennent toutes seules à la fin.")
++        }
++        .onReceive(changes) { _ in mutedUntil = AlertsMuteStore().mutedUntil() }
++        .onReceive(tick) { _ in mutedUntil = AlertsMuteStore().mutedUntil() }
++    }
++}
 diff --git a/LoopTests/Managers/LiveActivitySizeTests.swift b/LoopTests/Managers/LiveActivitySizeTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..2eb9b4049b33ffa3ba87ae440a3f7cf41de2b434

@@ -113,3 +113,23 @@ enum BolusCalculator {
         return ((value / step) + 1e-9).rounded(.down) * step
     }
 }
+
+extension BolusResult {
+    /// Le calcul en clair (04/12/2026) : « repas 5,16 U + correction 1,6 U − insuline active 1,61 U = 5,1 U ». Montré
+    /// quand Loop a déjà envoyé une partie du repas : sans lui, le complément ressemblait à la dose du repas entier.
+    var breakdown: String {
+        var text = "repas \(mealBolus.fr(2)) U"
+        if abs(correction) >= 0.05 {
+            text += correction > 0 ? " + correction \(correction.fr(2)) U" : " − correction \((-correction).fr(2)) U"
+        }
+        if deductedInsulin >= 0.05 { text += " − insuline active \(deductedInsulin.fr(2)) U" }
+        return text + " = \(total.fr(2)) U"
+    }
+
+    /// Insuline en trop pour ce repas (repas + correction − insuline active négatif), nil sous 0,3 U ou sans bolus.
+    var excessUnits: Double? {
+        guard !isWithheld else { return nil }
+        let excess = deductedInsulin - mealBolus - correction
+        return excess >= 0.3 ? excess : nil
+    }
+}

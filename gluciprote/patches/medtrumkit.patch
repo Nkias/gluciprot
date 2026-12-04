@@ -1,0 +1,36 @@
+diff --git a/MedtrumKitUI/MedtrumKitPumpManager+UI.swift b/MedtrumKitUI/MedtrumKitPumpManager+UI.swift
+index 5e765122b1d06253e3ba1f1e0511cde9634c2b7e..2797a125bd2e8d8e6d7ca5a7458f751a1e166719 100644
+--- a/MedtrumKitUI/MedtrumKitPumpManager+UI.swift
++++ b/MedtrumKitUI/MedtrumKitPumpManager+UI.swift
+@@ -87,12 +87,27 @@ extension MedtrumPumpManager: PumpManagerUI {
+                 imageName: "exclamationmark.circle.fill",
+                 state: .critical
+             )
++        } else if state.pumpState == .suspended || state.pumpState == .paused {
++            // Loop v4 : suspension voulue, pas une panne (avant, « Erreur de patch » en rouge). Depuis le 04/12/2026,
++            // « Suspendre la basale » de Loop pose une basale à 0 et ne suspend plus la pompe : une pompe suspendue
++            // (changement de patch) ne laisse plus rien piloter à Loop, et c'est dit.
++            return PumpStatusHighlight(
++                localizedMessage: "Pompe suspendue",
++                imageName: "pause.circle.fill",
++                state: .critical
++            )
+         } else if state.pumpState.isSuspended || state.pumpState.isTerminated {
++            // Vraie alarme du patch : la cause est donnée.
++            let cause: String
++            switch state.pumpState {
++            case .hourlyMaxSuspended: cause = "Débit max/h dépassé"
++            case .dailyMaxSuspended: cause = "Débit max/jour dépassé"
++            case .lowBgSuspended, .lowBgSuspended2: cause = "Arrêt glycémie basse"
++            case .autoSuspended: cause = "Arrêt automatique du patch"
++            default: cause = String(localized: "Patch Error", comment: "Status highlight message for other alarm.")
++            }
+             return PumpStatusHighlight(
+-                localizedMessage: String(
+-                    localized: "Patch Error",
+-                    comment: "Status highlight message for other alarm."
+-                ),
++                localizedMessage: cause,
+                 imageName: "exclamationmark.circle.fill",
+                 state: .critical
+             )

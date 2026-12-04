@@ -7,44 +7,73 @@ final class ClosedCorrectionPolicyTests: XCTestCase {
     private func date(_ hour: Int, _ minute: Int = 0) -> Date {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = paris
-        return calendar.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: hour, minute: minute))!
+        return calendar.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: hour, minute: minute))!
     }
 
-    private func tier(_ glucose: Double?, mealAt: Date?, now: Date, mode: LoopMode = .closed) -> ClosedCorrectionPolicy.Tier {
-        ClosedCorrectionPolicy.tier(mode: mode, glucose: glucose, lastMeal: mealAt, now: now, timeZone: paris)
+    private func tier(_ glucose: Double?, predicted: Double? = 250, now: Date, mode: LoopMode = .closed) -> ClosedCorrectionPolicy.Tier {
+        ClosedCorrectionPolicy.tier(mode: mode, glucose: glucose, predicted30: predicted, now: now, timeZone: paris)
     }
 
-    func testMealWindowThresholds() {
-        let meal = date(12, 20), now = date(13, 30)
-        XCTAssertEqual(tier(180, mealAt: meal, now: now), .suggest)
-        XCTAssertEqual(tier(189.9, mealAt: meal, now: now), .suggest)
-        XCTAssertEqual(tier(190, mealAt: meal, now: now), .propose)
-        XCTAssertEqual(tier(230, mealAt: meal, now: now), .propose)
-        XCTAssertEqual(tier(231, mealAt: meal, now: now), .automatic)
+    func testThresholdsDaytime() {
+        let now = date(15)
+        XCTAssertEqual(tier(189.9, now: now), .suggest)
+        XCTAssertEqual(tier(190, now: now), .propose)
+        XCTAssertEqual(tier(209.9, now: now), .propose)
+        XCTAssertEqual(tier(210, now: now), .automatic)
+        XCTAssertEqual(tier(300, now: now), .automatic)
     }
 
-    func testOutsideMealWindowIsProposal() {
-        XCTAssertEqual(tier(300, mealAt: date(12, 0), now: date(14, 1)), .propose)
-        XCTAssertEqual(tier(300, mealAt: nil, now: date(15)), .propose)
-        // Repas daté dans le futur : ignoré.
-        XCTAssertEqual(tier(300, mealAt: date(16), now: date(15)), .propose)
+    func testAutomaticNeedsPredictionStillHigh() {
+        XCTAssertEqual(tier(230, predicted: 175, now: date(15)), .propose)
+        XCTAssertEqual(tier(230, predicted: nil, now: date(15)), .propose)
+        XCTAssertEqual(tier(230, predicted: .nan, now: date(15)), .propose)
     }
 
     func testNightIsAlwaysSuggestion() {
-        XCTAssertEqual(tier(300, mealAt: date(0, 10), now: date(1)), .suggest)
-        XCTAssertEqual(tier(300, mealAt: nil, now: date(5, 59)), .suggest)
-        XCTAssertEqual(tier(300, mealAt: date(5, 30), now: date(6, 1)), .automatic)
+        XCTAssertEqual(tier(300, now: date(1)), .suggest)
+        XCTAssertEqual(tier(300, now: date(5, 59)), .suggest)
+        XCTAssertEqual(tier(300, now: date(6, 1)), .automatic)
     }
 
     func testOnlyClosedModeAutomates() {
-        XCTAssertEqual(tier(300, mealAt: date(12), now: date(13), mode: .semiClosed), .propose)
-        XCTAssertEqual(tier(300, mealAt: date(0, 10), now: date(1), mode: .semiClosed), .propose)
+        XCTAssertEqual(tier(300, now: date(13), mode: .semiClosed), .propose)
+        XCTAssertEqual(tier(300, now: date(1), mode: .semiClosed), .propose)
+        XCTAssertEqual(tier(150, now: date(13), mode: .semiClosed), .propose)
     }
 
     func testUnknownGlucoseNeverAutomatic() {
-        XCTAssertEqual(tier(nil, mealAt: date(12), now: date(13)), .propose)
-        XCTAssertEqual(tier(.nan, mealAt: date(12), now: date(13)), .propose)
-        XCTAssertEqual(tier(.infinity, mealAt: date(12), now: date(13)), .propose)
+        XCTAssertEqual(tier(nil, now: date(13)), .propose)
+        XCTAssertEqual(tier(.nan, now: date(13)), .propose)
+        XCTAssertEqual(tier(.infinity, now: date(13)), .propose)
+    }
+
+    func testAutomaticUnits() {
+        // Après repas : correction entière, 5 U au plus.
+        XCTAssertEqual(ClosedCorrectionPolicy.automaticUnits(correction: 3, inMealWindow: true, glucose: 300, sensitivity: 20,
+                                                             insulinOnBoard: 0), 3, accuracy: 1e-9)
+        XCTAssertEqual(ClosedCorrectionPolicy.automaticUnits(correction: 8, inMealWindow: true, glucose: 400, sensitivity: 20,
+                                                             insulinOnBoard: 0), 5, accuracy: 1e-9)
+        // Hors repas : 40 %, 2 U au plus.
+        XCTAssertEqual(ClosedCorrectionPolicy.automaticUnits(correction: 3, inMealWindow: false, glucose: 300, sensitivity: 20,
+                                                             insulinOnBoard: 0), 1.2, accuracy: 1e-9)
+        XCTAssertEqual(ClosedCorrectionPolicy.automaticUnits(correction: 8, inMealWindow: false, glucose: 400, sensitivity: 20,
+                                                             insulinOnBoard: 0), 2, accuracy: 1e-9)
+        // Plancher 110 : 220, sensibilité 20, 4 U actives → (220 − 110) ÷ 20 − 4 = 1,5 U.
+        XCTAssertEqual(ClosedCorrectionPolicy.automaticUnits(correction: 4, inMealWindow: true, glucose: 220, sensitivity: 20,
+                                                             insulinOnBoard: 4), 1.5, accuracy: 1e-9)
+        XCTAssertEqual(ClosedCorrectionPolicy.automaticUnits(correction: 4, inMealWindow: true, glucose: 220, sensitivity: 20,
+                                                             insulinOnBoard: 6), 0)
+        XCTAssertEqual(ClosedCorrectionPolicy.automaticUnits(correction: 4, inMealWindow: true, glucose: 220, sensitivity: 0,
+                                                             insulinOnBoard: 0), 0)
+    }
+
+    func testMealWindowAndPrediction() {
+        XCTAssertTrue(ClosedCorrectionPolicy.inMealWindow(lastMeal: date(12), now: date(13, 59)))
+        XCTAssertFalse(ClosedCorrectionPolicy.inMealWindow(lastMeal: date(12), now: date(14)))
+        XCTAssertFalse(ClosedCorrectionPolicy.inMealWindow(lastMeal: nil, now: date(14)))
+        let points = [GlucosePoint(date: date(15, 25), mgdl: 200), GlucosePoint(date: date(15, 30), mgdl: 190)]
+        XCTAssertEqual(ClosedCorrectionPolicy.predicted30(points, now: date(15)), 190)
+        XCTAssertNil(ClosedCorrectionPolicy.predicted30(points, now: date(14)))
     }
 
     func testLastMealIgnoresFuture() {

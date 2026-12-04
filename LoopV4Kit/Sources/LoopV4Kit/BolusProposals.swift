@@ -32,6 +32,11 @@ public struct BolusProposal: Codable, Equatable, Sendable, Identifiable {
     public var simulated: Bool
     /// Fin de validité choisie (dose de repas : 30 min après l'heure du repas, 29/11/2026) ; nil : 10 min.
     public var validUntil: Date?
+    /// Dose de repas bloquée par ces verrous et proposée quand même, à accepter explicitement (01/12/2026). Ces
+    /// verrous-là ne la retirent plus ; tout autre verrou, oui.
+    public var overriddenLocks: [SafetyLock]?
+    /// Les verrous en clair avec leurs valeurs (« insuline active 9 U, limite 8 U »).
+    public var lockDetails: String?
 
     public init(id: UUID = UUID(), date: Date, kind: Kind, units: Double, glucose: Double?, reason: String,
                 mode: LoopMode, simulated: Bool, validUntil: Date? = nil) {
@@ -172,7 +177,7 @@ public enum BolusProposals {
             return .noLongerNeeded("Dose incohérente")
         }
         guard let latest, latest.date > proposal.date, !latest.reconstructed else { return .give(proposal.units) }
-        let locks = blocking(latest.locks, for: proposal.kind)
+        let locks = blocking(latest.locks, for: proposal.kind).filter { !(proposal.overriddenLocks ?? []).contains($0) }
         if !locks.isEmpty {
             return .noLongerNeeded("Verrous apparus depuis : " + locks.map(\.label).joined(separator: ", "))
         }
@@ -203,12 +208,18 @@ public struct BolusProposalCard: View {
     let proposal: BolusProposal
     let onValidate: () -> Void
     let onRefuse: () -> Void
+    /// « Modifier » (01/12/2026) : ouvre l'écran Bolus avec la dose proposée, à ajuster.
+    let onModify: (() -> Void)?
 
-    public init(proposal: BolusProposal, onValidate: @escaping () -> Void, onRefuse: @escaping () -> Void) {
+    public init(proposal: BolusProposal, onValidate: @escaping () -> Void, onRefuse: @escaping () -> Void,
+                onModify: (() -> Void)? = nil) {
         self.proposal = proposal
         self.onValidate = onValidate
         self.onRefuse = onRefuse
+        self.onModify = onModify
     }
+
+    private var locked: Bool { !(proposal.overriddenLocks ?? []).isEmpty }
 
     private var tint: Color { proposal.simulated ? .gray : .blue }
 
@@ -222,14 +233,27 @@ public struct BolusProposalCard: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 12) {
+            if locked {
+                Text("⚠️ Verrou de sécurité : " + (proposal.lockDetails ?? "")
+                     + ". Loop n'enverra la dose que si tu l'acceptes explicitement.")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
                 Button(action: onValidate) {
-                    Text("Valider").frame(maxWidth: .infinity)
+                    Text(locked ? "Envoyer quand même" : "Valider").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(tint)
+                .tint(locked ? .orange : tint)
+                if let onModify, !proposal.simulated {
+                    Button(action: onModify) {
+                        Text(locked ? "Changer la dose" : "Modifier").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
                 Button(role: .destructive, action: onRefuse) {
-                    Text("Refuser").frame(maxWidth: .infinity)
+                    Text(locked ? "Ne rien envoyer" : "Refuser").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
             }

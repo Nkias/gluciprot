@@ -186,13 +186,18 @@ struct AnalysisActionsView: View {
     /// Préparée à l'ouverture de l'écran : sur un mois, le calcul parcourt des milliers de mesures.
     let build: () -> AnalysisRequest
     @State private var request: AnalysisRequest?
+    @Environment(\.loopBridge) private var loop
 
     var body: some View {
         if let request {
             AnalysisActions(request: request)
         } else {
             ProgressView("Préparation des données…")
-                .task { request = build() }
+                .task {
+                    // Doses réelles de la pompe d'abord : l'analyse les voit (01/12/2026).
+                    await PumpDoseCache.shared.load(from: loop)
+                    request = build()
+                }
         }
     }
 }

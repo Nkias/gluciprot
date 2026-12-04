@@ -20,9 +20,9 @@ final class SensorGuardTests: XCTestCase {
         XCTAssertNil(SensorGuard.warning(glucoseAge: nil, lastGlucose: 250))
     }
 
-    func testOpenLoopAfterOneHourOrWithoutSensor() {
-        XCTAssertFalse(SensorGuard.mustOpenLoop(hasSensor: true, glucoseAge: 59 * 60))
-        XCTAssertTrue(SensorGuard.mustOpenLoop(hasSensor: true, glucoseAge: 61 * 60))
+    func testOpenLoopAfterTwentyMinutesOrWithoutSensor() {
+        XCTAssertFalse(SensorGuard.mustOpenLoop(hasSensor: true, glucoseAge: 19 * 60))
+        XCTAssertTrue(SensorGuard.mustOpenLoop(hasSensor: true, glucoseAge: 21 * 60))
         XCTAssertTrue(SensorGuard.mustOpenLoop(hasSensor: false, glucoseAge: 30), "capteur retiré : tout de suite")
         XCTAssertFalse(SensorGuard.mustOpenLoop(hasSensor: true, glucoseAge: nil), "âge inconnu : pas de bascule à tort")
     }

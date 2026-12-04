@@ -438,10 +438,11 @@ public enum DebriefSchedule {
     /// appel (statistiques du jour de la prochaine échéance).
     public static func schedule(body: String) {
         let content = UNMutableNotificationContent()
-        content.title = "Débrief du soir"
+        content.title = "Bilan du jour"
         content.body = body
         content.sound = nil
-        content.interruptionLevel = .passive
+        // Visible à l'écran (30/11/2026), sans son.
+        content.interruptionLevel = .active
         content.userInfo = ["loopv4": "debrief"]
         let trigger = UNCalendarNotificationTrigger(dateMatching: DateComponents(hour: hour, minute: 0), repeats: true)
         let request = UNNotificationRequest(identifier: notificationIdentifier, content: content, trigger: trigger)
@@ -725,7 +726,9 @@ public final class GhostDebriefService: @unchecked Sendable {
         let journal = journal ?? self.journal()
         let fireDay = DebriefSchedule.nextFireDate(after: now, timeZone: timeZone)
         #if canImport(UserNotifications)
-        DebriefSchedule.schedule(body: DebriefSchedule.body(stats(day: fireDay, timeZone: timeZone, journal: journal).0))
+        // Bilan du jour (30/11/2026) : basale, bolus d'André et de Loop, en tête de la notification.
+        let dayLine = DayReportStore.shared.latest.map { $0.headline + " " } ?? ""
+        DebriefSchedule.schedule(body: dayLine + DebriefSchedule.body(stats(day: fireDay, timeZone: timeZone, journal: journal).0))
         #endif
         guard DebriefSchedule.shouldSendToClaude(now: now, timeZone: timeZone, records: debriefs.records),
               ClaudeDebriefClient.storedKey() != nil else { return }

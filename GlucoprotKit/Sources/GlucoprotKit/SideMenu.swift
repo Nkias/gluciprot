@@ -6,6 +6,8 @@ struct SideMenu: View {
     let sections: [MenuSection]
     let onSelect: (MenuScreen) -> Void
     let onClose: () -> Void
+    /// Loop : bouton « Alertes » en tête de RÉGLAGES (demande du 04/12/2026). nil dans Gluciprote seule.
+    var alerts: GlucoprotLoopBridge? = nil
     /// Le panneau entre en glissant à l'apparition et ressort avant `onClose`.
     @State private var shown = false
 
@@ -34,6 +36,9 @@ struct SideMenu: View {
             List {
                 ForEach(sections) { section in
                     Section(section.title) {
+                        if section.title == "RÉGLAGES", let alerts, !alerts.alertsMuteChoices.isEmpty {
+                            AlertsMuteSettingsSection(loop: alerts)
+                        }
                         ForEach(section.items) { screen in
                             Button {
                                 select(screen)

@@ -43,13 +43,13 @@ enum BolusPreview: Equatable {
 enum ActiveInsulin {
     /// Sans Loop : estimation à partir des bolus des repas enregistrés, et de ceux des repas supprimés.
     static func estimate(store: Store) -> Double {
-        BolusCalculator.activeInsulin(loop: nil, pumpConfigured: false, meals: store.meals, deletedMeals: LoopMealLog.deletedMealsByID,
+        BolusCalculator.activeInsulin(loop: nil, pumpConfigured: false, meals: store.insulinMeals, deletedMeals: LoopMealLog.deletedMealsByID,
                                       settings: store.settings)
     }
 
     static func current(store: Store, loop: GlucoprotLoopBridge?) async -> Double {
         guard let loop else { return estimate(store: store) }
-        let meals = store.meals, deleted = LoopMealLog.deletedMealsByID, settings = store.settings
+        let meals = store.insulinMeals, deleted = LoopMealLog.deletedMealsByID, settings = store.settings
         // Dans Loop : sa valeur avec pompe ; sans pompe, la plus grande de sa valeur et de l'estimation.
         let pumpConfigured = loop.isPumpConfigured
         let value = await loop.insulinOnBoard()

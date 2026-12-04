@@ -267,7 +267,7 @@ struct CoachSection: View {
         guard let config = AIConfig.current(store.settings, tier: .sonnet) else { return }
         asking = true
         error = nil
-        switch await MealCoach.ask(analysis: analysis, meals: store.meals, readings: store.glucoseReadings, settings: store.settings, config: config, alert: alert) {
+        switch await MealCoach.ask(analysis: analysis, meals: store.insulinMeals, readings: store.glucoseReadings, settings: store.settings, config: config, alert: alert) {
         case .success(let result):
             advice = result
             savedOn = nil

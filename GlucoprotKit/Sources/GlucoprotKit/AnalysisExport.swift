@@ -196,6 +196,34 @@ struct AnalysisRequest {
     }
 }
 
+// MARK: - Doses réelles de la pompe (01/12/2026)
+
+/// Doses lues dans Loop juste avant de préparer une analyse : sans elles, l'IA ne voyait que la dose notée dans
+/// chaque repas, et concluait à des bolus oubliés (bolus faits à part, ou envoyés par le repas automatique).
+final class PumpDoseCache: @unchecked Sendable {
+    static let shared = PumpDoseCache()
+    private let lock = NSLock()
+    private var stored: (deliveries: [InsulinDelivery], insulinOnBoard: Double?, start: Date, end: Date)?
+
+    var current: (deliveries: [InsulinDelivery], insulinOnBoard: Double?, start: Date, end: Date)? {
+        lock.lock(); defer { lock.unlock() }
+        return stored
+    }
+
+    func set(deliveries: [InsulinDelivery], insulinOnBoard: Double?, start: Date, end: Date) {
+        lock.lock(); stored = (deliveries, insulinOnBoard, start, end); lock.unlock()
+    }
+
+    /// Relit les doses de Loop sur les 31 derniers jours (l'analyse la plus longue). Sans Loop : rien.
+    func load(from loop: GlucoprotLoopBridge?, now: Date = .now) async {
+        guard let loop else { return }
+        let start = now.addingTimeInterval(-31 * 24 * 3600)
+        let deliveries = await loop.insulinDeliveries(start: start, end: now)
+        let iob = await loop.insulinOnBoard()
+        set(deliveries: deliveries, insulinOnBoard: iob, start: start, end: now)
+    }
+}
+
 // MARK: - Construction des données
 
 enum AnalysisBuilder {
@@ -401,8 +429,17 @@ enum AnalysisBuilder {
         if includes.glucose {
             data["reglages_du_traitement"] = treatment(settings)
             data["glycemie"] = glucose(store.glucoseReadings, interval: interval, step: step, settings: settings)
+            let pump = PumpDoseCache.shared.current
             if interval.end.timeIntervalSince(now) > -60 {
-                data["insuline_active_maintenant_U"] = round(GlucoseModel.insulinOnBoard(meals: store.meals, at: now, settings: settings), 2)
+                // Celle de Loop (toutes les doses de la pompe) ; à défaut, celle des seuls repas.
+                if let iob = pump?.insulinOnBoard {
+                    data["insuline_active_maintenant_U"] = round(iob, 2)
+                } else {
+                    data["insuline_active_maintenant_U"] = round(GlucoseModel.insulinOnBoard(meals: store.insulinMeals, at: now, settings: settings), 2)
+                }
+            }
+            if let pump, pump.start <= interval.start.addingTimeInterval(3600) {
+                data["doses_reelles_de_la_pompe"] = pumpDoses(pump.deliveries, interval: interval)
             }
             let overrides = store.allBasalOverrides(in: interval).filter { $0.end > interval.start && $0.start < interval.end }
             if !overrides.isEmpty {
@@ -410,7 +447,17 @@ enum AnalysisBuilder {
             }
         }
         if includes.meals {
-            data["repas"] = meals.map { mealJSON($0, readings: includes.glucose ? store.glucoseReadings : [], detailed: detailedMeals, settings: settings) }
+            let attached = PumpDoseCache.shared.current.map {
+                CorrectionBoluses.attached(deliveries: $0.deliveries, meals: store.meals, links: LoopMealLog.links.byMeal)
+            } ?? [:]
+            data["repas"] = meals.map { meal -> [String: Any] in
+                var entry = mealJSON(meal, readings: includes.glucose ? store.glucoseReadings : [], detailed: detailedMeals, settings: settings)
+                if settings.tracksGlucose, let doses = attached[meal.id], !doses.isEmpty {
+                    entry["bolus_U"] = round(CorrectionBoluses.totalUnits(doses), 2)
+                    entry["bolus_fait_a_part_dans_Loop"] = doses.map { ["heure": stamp($0.start), "U": round($0.units, 2)] }
+                }
+                return entry
+            }
         }
         if includes.dailyTotals {
             data["totaux_par_jour"] = dailyTotals(meals, includesInsulin: settings.tracksGlucose)
@@ -425,6 +472,33 @@ enum AnalysisBuilder {
             data["cholesterol"] = cholesterol(store.lipidResults, meals: meals, settings: settings)
         }
         return data
+    }
+
+    /// Bolus (heure, unités, origine), basale délivrée par jour ; baisses, coupures et hausses seulement sur 2 jours au plus.
+    static func pumpDoses(_ deliveries: [InsulinDelivery], interval: DateInterval) -> [String: Any] {
+        let inside = deliveries.filter { $0.end > interval.start && $0.start < interval.end }
+        let boluses = inside.filter { $0.kind == .bolus && $0.units > 0 }.sorted { $0.start < $1.start }
+        var result: [String: Any] = [
+            "bolus": boluses.map { ["heure": stamp($0.start), "U": round($0.units, 2),
+                                    "origine": $0.automatic ? "envoyé automatiquement par Loop" : "fait par moi (validé ou à la main)"] },
+            "total_bolus_U": round(boluses.reduce(0) { $0 + $1.units }, 2),
+            "dont_automatiques_U": round(boluses.filter(\.automatic).reduce(0) { $0 + $1.units }, 2),
+        ]
+        let basal = inside.filter { $0.kind == .basal }
+        let calendar = Calendar.current
+        let byDay = Dictionary(grouping: basal) { calendar.startOfDay(for: $0.start) }
+        result["basale_delivree_par_jour"] = byDay.keys.sorted().map { day in
+            ["jour": day.formatted(.dateTime.weekday(.wide).day().month(.wide)),
+             "U": round(byDay[day]!.reduce(0) { $0 + $1.units }, 2)]
+        }
+        if interval.duration <= 2 * 24 * 3600 + 60 {
+            let changes = basal.filter { ($0.netUnits ?? 0).magnitude > 0.01 }.sorted { $0.start < $1.start }
+            result["basale_baissee_coupee_ou_relevee"] = changes.map {
+                ["debut": stamp($0.start), "fin": stamp($0.end), "debit_U_h": round($0.unitsPerHour, 2),
+                 "type": $0.unitsPerHour <= 0 ? "coupure" : (($0.netUnits ?? 0) > 0 ? "hausse" : "baisse")]
+            }
+        }
+        return result
     }
 
     static func profile(_ settings: Settings) -> [String: Any] {
@@ -627,9 +701,12 @@ enum AnalysisBuilder {
             (ou explique chaque mot technique), en tutoyant et en français. Accompagne chaque conseil d'un exemple \
             concret, avec des aliments et des quantités du quotidien : par exemple « 15 g de sucre rapide, soit \
             3 morceaux de sucre ou un petit verre de jus de fruits ».
-            \(safety) Appuie-toi sur les chiffres fournis et dis-moi quand une donnée manque pour conclure. Un lien observé entre deux mesures n'est pas forcément une cause : dis-le quand tu en parles.
+            \(safety)\(settings.tracksGlucose ? " " + pumpRule : "") Appuie-toi sur les chiffres fournis et dis-moi quand une donnée manque pour conclure. Un lien observé entre deux mesures n'est pas forcément une cause : dis-le quand tu en parles.
             """
     }
+
+    /// Consigne sur les doses réelles (01/12/2026).
+    static let pumpRule = "Les doses réellement délivrées par la pompe sont dans « doses_reelles_de_la_pompe » : pour chaque repas, rattache les bolus de 30 min avant à 2 h après (y compris ceux envoyés automatiquement par Loop, en plusieurs fois). Ne conclus JAMAIS qu'un bolus a été oublié sans avoir vérifié cette liste ; un repas noté à 0 U peut avoir eu son bolus fait à part."
 
     private static func contents(_ includes: Includes, data: [String: Any], settings: Settings) -> [String] {
         var lines = ["Ton profil (âge, sexe, taille, poids), sans ton nom"]
@@ -637,6 +714,7 @@ enum AnalysisBuilder {
             let points = ((data["glycemie"] as? [String: Any])?["courbe_capteur"] as? [Any])?.count ?? 0
             lines.append("Tes réglages (ratio, sensibilité, basale) et \(points) mesures du capteur, avec les statistiques")
         }
+        if data["doses_reelles_de_la_pompe"] != nil { lines.append("Les doses réellement délivrées par la pompe (bolus, basale)") }
         if includes.meals { lines.append("\((data["repas"] as? [Any])?.count ?? 0) repas, avec leurs glucides\(settings.tracksGlucose ? " et leurs bolus" : "")") }
         if includes.dailyTotals { lines.append("Les totaux de chaque jour (glucides, protéines, calories, sel, portions)") }
         if includes.goals { lines.append("Tes objectifs par jour") }

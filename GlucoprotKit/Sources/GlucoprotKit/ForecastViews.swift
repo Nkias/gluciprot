@@ -257,7 +257,7 @@ struct AlertDetailView: View {
                     }
                 }
 
-                if let meal, let analysis = MealAnalysis.make(for: meal, meals: store.meals, readings: store.glucoseReadings, settings: settings) {
+                if let meal, let analysis = MealAnalysis.make(for: store.insulinMeal(meal), meals: store.insulinMeals, readings: store.glucoseReadings, settings: settings) {
                     CoachSection(analysis: analysis, alert: alert)
                     Section {
                         Button {
@@ -344,7 +344,7 @@ struct MealAnalysisView: View {
         let digits = settings.glucoseUnit.fractionDigits
         NavigationStack {
             List {
-                if let analysis = MealAnalysis.make(for: meal, meals: store.meals, readings: store.glucoseReadings, settings: settings) {
+                if let analysis = MealAnalysis.make(for: store.insulinMeal(meal), meals: store.insulinMeals, readings: store.glucoseReadings, settings: settings) {
                     Section {
                         HStack(spacing: 8) {
                             StatTile(title: "Départ", value: analysis.startValue.fr(digits),
@@ -429,7 +429,7 @@ struct MealAnalysisView: View {
                     CoachSection(analysis: analysis)
 
                     if meal.date > .now.addingTimeInterval(-5 * 3600),
-                       let forecast = GlucoseForecast.make(readings: store.glucoseReadings, meals: store.meals, settings: settings) {
+                       let forecast = GlucoseForecast.make(readings: store.glucoseReadings, meals: store.insulinMeals, settings: settings) {
                         ForecastSection(forecast: forecast)
                     }
                 } else {
